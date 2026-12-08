@@ -127,7 +127,7 @@ Examples:
   bao build -target darwin/arm64 -symbol native_fn -o native libnative.a
   bao translate -target linux/arm64 -sysroot target-root -symbol native_fn -o native combined.o
 
-Targets: darwin/arm64, darwin/amd64; linux/arm64, linux/amd64, linux/loong64, linux/ppc64le (glibc);
+Targets: darwin/arm64, darwin/amd64; linux/arm64, linux/amd64, linux/loong64, linux/ppc64le, linux/386 (glibc);
 windows/amd64, windows/arm64 (COFF, CRT/TLS/C++; GNU Rust std with bundled unwinding).
 One native runtime image per consumer. Run 'bao targets' for profiles.
 Producer builds may invoke Cargo and a native linker. Consumers need Go;

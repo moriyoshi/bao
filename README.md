@@ -134,6 +134,7 @@ a C compiler.
 | linux/amd64 | Maintained | Same | QEMU in Docker locally; a native runner in hosted CI | Bootstrap alone under emulation, not with a translated library |
 | linux/loong64 | Experimental | Same | QEMU | Executed under QEMU |
 | linux/ppc64le | Experimental | Same | QEMU | Executed under QEMU |
+| linux/386 | [In progress](docs/linux.md#386) | PIC objects and archives without TLS | QEMU | Not checked |
 | windows/amd64 | [Producer profiles](docs/windows.md#producer-reference) | COFF objects, archives, Cargo staticlibs; [DLLs](docs/windows.md#dll-input) | Wine | Executed under Wine with LLVM-MinGW |
 | windows/arm64 | Same | Same | Wine (arm64) | Cross-linked, not executed |
 
@@ -144,7 +145,7 @@ toolchains need separate verification. Remaining gaps:
 
 - Native Windows CI is configured, and it is a release gate, but its results
   are pending.
-- Physical LoongArch and PowerPC hardware are unverified.
+- Physical LoongArch, PowerPC and i386 hardware are unverified.
 - The Linux amd64, loong64 and ppc64le C++ lifecycle suites last passed with
   Go 1.26.10.
 - The hosted native macOS Intel check has not run with the current SDK.

@@ -135,6 +135,9 @@ func linuxSource(p *linuxelf.Plan, pkg string, symbols []string) ([]byte, []byte
 	if p.Arch == "ppc64le" {
 		reg = "R3"
 	}
+	if p.Arch == "386" {
+		move, reg = "MOVL", "AX"
+	}
 	accessor := func(local, native string) {
 		fmt.Fprintf(&goSrc, "\nfunc %s() uintptr\n", local)
 		fmt.Fprintf(&asm, "\nTEXT ·%s(SB),NOSPLIT,$0-%d\n\t%s $%s(SB), %s\n\t%s %s, ret+0(FP)\n\tRET\n", local, word, move, native, reg, move, reg)

@@ -47,13 +47,20 @@ func parse(data []byte) (*image, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if f.Class != elf.ELFCLASS64 || f.Data != elf.ELFDATA2LSB || (f.Machine != elf.EM_AARCH64 && f.Machine != elf.EM_LOONGARCH && f.Machine != elf.EM_PPC64 && f.Machine != elf.EM_X86_64) || f.Type != elf.ET_REL {
-		return nil, fmt.Errorf("requires little-endian Linux AArch64 ELF64 ET_REL, not %s/%s/%s", f.Class, f.Machine, f.Type)
+	// i386 is the one ELF32 machine; every other target is ELF64.
+	elf32 := f.Machine == elf.EM_386
+	if f.Data != elf.ELFDATA2LSB || (f.Machine != elf.EM_AARCH64 && f.Machine != elf.EM_LOONGARCH && f.Machine != elf.EM_PPC64 && f.Machine != elf.EM_X86_64 && !elf32) || f.Class != map[bool]elf.Class{false: elf.ELFCLASS64, true: elf.ELFCLASS32}[elf32] || f.Type != elf.ET_REL {
+		return nil, fmt.Errorf("requires a little-endian Linux ELF64 (or i386 ELF32) ET_REL object, not %s/%s/%s", f.Class, f.Machine, f.Type)
 	}
 	if len(f.Progs) != 0 || len(f.Sections) >= int(elf.SHN_LORESERVE) {
 		return nil, fmt.Errorf("unsupported ELF program headers or extended section indices")
 	}
-	m := &image{machine: f.Machine, flags: binary.LittleEndian.Uint32(data[48:])}
+	m := &image{machine: f.Machine}
+	if elf32 {
+		m.flags = binary.LittleEndian.Uint32(data[36:])
+	} else {
+		m.flags = binary.LittleEndian.Uint32(data[48:])
+	}
 	if f.Machine == elf.EM_PPC64 && m.flags&3 != 2 {
 		return nil, fmt.Errorf("requires PowerPC64 ELFv2 ABI")
 	}
@@ -91,7 +98,11 @@ func parse(data []byte) (*image, error) {
 			symtab = s
 		}
 	}
-	if symtab == nil || symtab.Entsize != 24 || symtab.Size%24 != 0 || int(symtab.Link) >= len(f.Sections) {
+	symSize := uint64(24)
+	if elf32 {
+		symSize = 16
+	}
+	if symtab == nil || symtab.Entsize != symSize || symtab.Size%symSize != 0 || int(symtab.Link) >= len(f.Sections) {
 		return nil, fmt.Errorf("invalid ELF symbol table")
 	}
 	strings, err := f.Sections[symtab.Link].Data()
@@ -117,8 +128,13 @@ func parse(data []byte) (*image, error) {
 		if err != nil {
 			return nil, err
 		}
-		m.symbols = append(m.symbols, symbol{name: name, info: data[4], other: data[5], sect: binary.LittleEndian.Uint16(data[6:]), value: binary.LittleEndian.Uint64(data[8:]), size: binary.LittleEndian.Uint64(data[16:])})
-		data = data[24:]
+		if elf32 {
+			// Elf32_Sym: name, value, size, info, other, shndx.
+			m.symbols = append(m.symbols, symbol{name: name, info: data[12], other: data[13], sect: binary.LittleEndian.Uint16(data[14:]), value: uint64(binary.LittleEndian.Uint32(data[4:])), size: uint64(binary.LittleEndian.Uint32(data[8:]))})
+		} else {
+			m.symbols = append(m.symbols, symbol{name: name, info: data[4], other: data[5], sect: binary.LittleEndian.Uint16(data[6:]), value: binary.LittleEndian.Uint64(data[8:]), size: binary.LittleEndian.Uint64(data[16:])})
+		}
+		data = data[symSize:]
 	}
 	for i, s := range m.sections {
 		if s.typ != elf.SHT_RELA && s.typ != elf.SHT_REL {
@@ -128,6 +144,13 @@ func parse(data []byte) (*image, error) {
 			return nil, fmt.Errorf("invalid relocation section")
 		}
 		if m.sections[s.info].flags&elf.SHF_ALLOC == 0 {
+			continue
+		}
+		if elf32 {
+			if err := m.parseRelocs32(s); err != nil {
+				return nil, err
+			}
+			m.sections[i].data = nil
 			continue
 		}
 		if s.typ != elf.SHT_RELA || s.entsize != 24 || len(s.data)%24 != 0 {
@@ -144,6 +167,42 @@ func parse(data []byte) (*image, error) {
 		m.sections[i].data = nil
 	}
 	return m, nil
+}
+
+// parseRelocs32 reads an i386 relocation section. An SHT_REL entry keeps its
+// addend in the field it relocates: the addend moves into the reloc and the
+// field becomes 0, so the image is in RELA form from here on and encode
+// writes ELF32 RELA, whose addends Go's linker reads from the entry.
+func (m *image) parseRelocs32(s section) error {
+	target := &m.sections[s.info]
+	entry := uint64(8)
+	if s.typ == elf.SHT_RELA {
+		entry = 12
+	}
+	if s.entsize != entry || uint64(len(s.data))%entry != 0 {
+		return fmt.Errorf("invalid i386 relocation section %s", s.name)
+	}
+	for p := s.data; len(p) > 0; p = p[entry:] {
+		info := binary.LittleEndian.Uint32(p[4:])
+		r := reloc{off: uint64(binary.LittleEndian.Uint32(p)), sym: info >> 8, typ: elf.R_AARCH64(info & 0xff)}
+		if int(r.sym) >= len(m.symbols) || r.off >= target.size {
+			return fmt.Errorf("relocation outside symbol/section bounds")
+		}
+		if s.typ == elf.SHT_RELA {
+			r.add = int64(int32(binary.LittleEndian.Uint32(p[8:])))
+		} else if t := elf.R_386(r.typ); t != elf.R_386_NONE && t != elf.R_386_TLS_DESC_CALL {
+			if !i386Field32(t) {
+				return fmt.Errorf("unsupported i386 relocation %s in %s", elf.R_386(r.typ), target.name)
+			}
+			if target.typ == elf.SHT_NOBITS || r.off+4 > uint64(len(target.data)) {
+				return fmt.Errorf("i386 relocation field outside %s", target.name)
+			}
+			r.add = int64(int32(binary.LittleEndian.Uint32(target.data[r.off:])))
+			binary.LittleEndian.PutUint32(target.data[r.off:], 0)
+		}
+		target.relocs = append(target.relocs, r)
+	}
+	return nil
 }
 
 func (m *image) addSection(s section) uint16 {
@@ -190,38 +249,63 @@ func (m *image) encode() ([]byte, error) {
 			}
 		}
 	}
+	// ELF32 (i386) differs only in field widths; its relocations are RELA too.
+	elf32 := m.ptrSize() == 4
+	symSize, relaSize, headerSize, sectionHeaderSize := 24, 24, 64, 64
+	if elf32 {
+		symSize, relaSize, headerSize, sectionHeaderSize = 16, 12, 52, 40
+	}
+	word := m.ptrSize()
 	indices := make([]uint32, len(m.symbols))
 	strtab := []byte{0}
-	symtab := make([]byte, 24)
+	symtab := make([]byte, symSize)
 	firstGlobal := uint32(1)
 	for _, i := range order {
 		s := m.symbols[i]
-		indices[i] = uint32(len(symtab) / 24)
+		indices[i] = uint32(len(symtab) / symSize)
 		off := uint32(len(strtab))
 		strtab = append(append(strtab, s.name...), 0)
-		b := make([]byte, 24)
+		b := make([]byte, symSize)
 		binary.LittleEndian.PutUint32(b, off)
-		b[4] = s.info
-		b[5] = s.other
-		binary.LittleEndian.PutUint16(b[6:], s.sect)
-		binary.LittleEndian.PutUint64(b[8:], s.value)
-		binary.LittleEndian.PutUint64(b[16:], s.size)
+		if elf32 {
+			if s.value > 0xffffffff || s.size > 0xffffffff {
+				return nil, fmt.Errorf("symbol %s exceeds ELF32", s.name)
+			}
+			binary.LittleEndian.PutUint32(b[4:], uint32(s.value))
+			binary.LittleEndian.PutUint32(b[8:], uint32(s.size))
+			b[12] = s.info
+			b[13] = s.other
+			binary.LittleEndian.PutUint16(b[14:], s.sect)
+		} else {
+			b[4] = s.info
+			b[5] = s.other
+			binary.LittleEndian.PutUint16(b[6:], s.sect)
+			binary.LittleEndian.PutUint64(b[8:], s.value)
+			binary.LittleEndian.PutUint64(b[16:], s.size)
+		}
 		symtab = append(symtab, b...)
 		if elf.ST_BIND(s.info) == elf.STB_LOCAL {
 			firstGlobal++
 		}
 	}
 	si := uint32(len(sections))
-	sections = append(sections, section{name: ".symtab", typ: elf.SHT_SYMTAB, align: 8, entsize: 24, link: si + 1, info: firstGlobal, data: symtab}, section{name: ".strtab", typ: elf.SHT_STRTAB, align: 1, data: strtab})
+	sections = append(sections, section{name: ".symtab", typ: elf.SHT_SYMTAB, align: word, entsize: uint64(symSize), link: si + 1, info: firstGlobal, data: symtab}, section{name: ".strtab", typ: elf.SHT_STRTAB, align: 1, data: strtab})
 	for i, s := range m.sections {
 		if len(s.relocs) == 0 || s.flags&elf.SHF_ALLOC == 0 {
 			continue
 		}
 		var b bytes.Buffer
 		for _, r := range s.relocs {
+			if elf32 {
+				if r.off > 0xffffffff || r.add != int64(int32(r.add)) || indices[r.sym] >= 1<<24 || r.typ > 0xff {
+					return nil, fmt.Errorf("relocation in %s exceeds ELF32", s.name)
+				}
+				_ = binary.Write(&b, binary.LittleEndian, [3]uint32{uint32(r.off), indices[r.sym]<<8 | uint32(r.typ), uint32(int32(r.add))})
+				continue
+			}
 			_ = binary.Write(&b, binary.LittleEndian, [3]uint64{r.off, uint64(indices[r.sym])<<32 | uint64(r.typ), uint64(r.add)})
 		}
-		sections = append(sections, section{name: fmt.Sprintf(".rela.bao.%d", i), typ: elf.SHT_RELA, align: 8, entsize: 24, link: si, info: uint32(i), data: b.Bytes()})
+		sections = append(sections, section{name: fmt.Sprintf(".rela.bao.%d", i), typ: elf.SHT_RELA, align: word, entsize: uint64(relaSize), link: si, info: uint32(i), data: b.Bytes()})
 	}
 	names := []byte{0}
 	nameoffs := make([]uint32, len(sections)+1)
@@ -231,16 +315,22 @@ func (m *image) encode() ([]byte, error) {
 		names = append(append(names, s.name...), 0)
 	}
 	sections[len(sections)-1].data = names
-	out := make([]byte, 64)
+	out := make([]byte, headerSize)
 	copy(out, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
 	binary.LittleEndian.PutUint16(out[16:], uint16(elf.ET_REL))
 	binary.LittleEndian.PutUint16(out[18:], uint16(m.effectiveMachine()))
-	binary.LittleEndian.PutUint32(out[48:], m.flags)
 	binary.LittleEndian.PutUint32(out[20:], 1)
-	binary.LittleEndian.PutUint16(out[52:], 64)
-	binary.LittleEndian.PutUint16(out[58:], 64)
-	binary.LittleEndian.PutUint16(out[60:], uint16(len(sections)))
-	binary.LittleEndian.PutUint16(out[62:], uint16(len(sections)-1))
+	// Offsets of e_flags and the header and section-count fields.
+	flagsAt, sizesAt := 48, 52
+	if elf32 {
+		out[4] = 1
+		flagsAt, sizesAt = 36, 40
+	}
+	binary.LittleEndian.PutUint32(out[flagsAt:], m.flags)
+	binary.LittleEndian.PutUint16(out[sizesAt:], uint16(headerSize))
+	binary.LittleEndian.PutUint16(out[sizesAt+6:], uint16(sectionHeaderSize))
+	binary.LittleEndian.PutUint16(out[sizesAt+8:], uint16(len(sections)))
+	binary.LittleEndian.PutUint16(out[sizesAt+10:], uint16(len(sections)-1))
 	offsets := make([]uint64, len(sections))
 	for i := 1; i < len(sections); i++ {
 		s := &sections[i]
@@ -257,8 +347,30 @@ func (m *image) encode() ([]byte, error) {
 			out = append(out, s.data...)
 		}
 	}
-	for len(out)%8 != 0 {
+	for uint64(len(out))%word != 0 {
 		out = append(out, 0)
+	}
+	if elf32 {
+		if uint64(len(out)) > 0xffffffff {
+			return nil, fmt.Errorf("object exceeds ELF32")
+		}
+		binary.LittleEndian.PutUint32(out[32:], uint32(len(out)))
+		for i, s := range sections {
+			b := make([]byte, sectionHeaderSize)
+			if i > 0 {
+				binary.LittleEndian.PutUint32(b, nameoffs[i])
+				binary.LittleEndian.PutUint32(b[4:], uint32(s.typ))
+				binary.LittleEndian.PutUint32(b[8:], uint32(s.flags))
+				binary.LittleEndian.PutUint32(b[16:], uint32(offsets[i]))
+				binary.LittleEndian.PutUint32(b[20:], uint32(s.size))
+				binary.LittleEndian.PutUint32(b[24:], s.link)
+				binary.LittleEndian.PutUint32(b[28:], s.info)
+				binary.LittleEndian.PutUint32(b[32:], uint32(max(1, s.align)))
+				binary.LittleEndian.PutUint32(b[36:], uint32(s.entsize))
+			}
+			out = append(out, b...)
+		}
+		return out, nil
 	}
 	binary.LittleEndian.PutUint64(out[40:], uint64(len(out)))
 	for i, s := range sections {

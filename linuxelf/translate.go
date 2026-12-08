@@ -24,6 +24,9 @@ var runtimePPC64LE []byte
 //go:embed native/amd64/runtime.bin
 var runtimeAMD64 []byte
 
+//go:embed native/386/runtime.bin
+var runtime386 []byte
+
 type Import struct {
 	Local   string `json:"go_symbol"`
 	Remote  string `json:"dynamic_symbol"`
@@ -149,19 +152,11 @@ func systemSymbols(root string) (map[string]string, error) {
 }
 
 func ValidateSysrootTarget(root, arch string) error {
-	machine := elf.EM_AARCH64
-	switch arch {
-	case "amd64":
-		machine = elf.EM_X86_64
-	case "loong64":
-		machine = elf.EM_LOONGARCH
-	case "ppc64le":
-		machine = elf.EM_PPC64
-	case "arm64":
-	default:
-		return fmt.Errorf("unsupported Linux architecture %s", arch)
+	machine, err := linuxMachine(arch)
+	if err != nil {
+		return err
 	}
-	_, err := systemSymbolsMachine(root, machine)
+	_, err = systemSymbolsMachine(root, machine)
 	return err
 }
 
@@ -197,7 +192,15 @@ func systemSymbolsMachine(root string, machine elf.Machine, extra ...string) (ma
 	index := map[string]string{}
 	// The glibc/C++ runtime set stays first: an extra library cannot replace one
 	// of its symbols, because the first exporter of a name wins below.
-	for _, name := range append([]string{"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libstdc++.so.6", "ld64.so.2", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-linux-loongarch-lp64d.so.1"}, extra...) {
+	class := elf.ELFCLASS64
+	libraries := []string{"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libstdc++.so.6", "ld64.so.2", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-linux-loongarch-lp64d.so.1"}
+	if machine == elf.EM_386 {
+		// Only an i386 sysroot looks for the i386 loader, so a 64-bit
+		// multilib sysroot that also holds it is not rejected.
+		class = elf.ELFCLASS32
+		libraries = []string{"libc.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1", "libstdc++.so.6", "ld-linux.so.2"}
+	}
+	for _, name := range append(libraries, extra...) {
 		path := sysrootLibrary(root, name)
 		if path == "" {
 			if required[name] {
@@ -209,9 +212,9 @@ func systemSymbolsMachine(root string, machine elf.Machine, extra ...string) (ma
 		if err != nil {
 			return nil, err
 		}
-		if f.Machine != machine || f.Type != elf.ET_DYN || f.Class != elf.ELFCLASS64 || f.Data != elf.ELFDATA2LSB {
+		if f.Machine != machine || f.Type != elf.ET_DYN || f.Class != class || f.Data != elf.ELFDATA2LSB {
 			f.Close()
-			return nil, fmt.Errorf("%s is not Linux AArch64 ELF64 shared library", path)
+			return nil, fmt.Errorf("%s is not a Linux %s %s shared library", path, machine, class)
 		}
 		syms, err := f.DynamicSymbols()
 		f.Close()
@@ -233,7 +236,7 @@ func systemSymbolsMachine(root string, machine elf.Machine, extra ...string) (ma
 }
 
 // sysrootLibraryDirs are searched in order for target shared objects.
-var sysrootLibraryDirs = []string{"lib/aarch64-linux-gnu", "usr/lib/aarch64-linux-gnu", "lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu", "lib/loongarch64-linux-gnu", "usr/lib/loongarch64-linux-gnu", "lib/powerpc64le-linux-gnu", "usr/lib/powerpc64le-linux-gnu", "lib64", "lib", "usr/lib64", "usr/lib"}
+var sysrootLibraryDirs = []string{"lib/aarch64-linux-gnu", "usr/lib/aarch64-linux-gnu", "lib/x86_64-linux-gnu", "usr/lib/x86_64-linux-gnu", "lib/loongarch64-linux-gnu", "usr/lib/loongarch64-linux-gnu", "lib/powerpc64le-linux-gnu", "usr/lib/powerpc64le-linux-gnu", "lib/i386-linux-gnu", "usr/lib/i386-linux-gnu", "lib64", "lib", "usr/lib64", "usr/lib"}
 
 // sysrootObjects lists shared objects in a sysroot's library directories for one
 // machine, in search order. A base name found earlier hides later copies.
@@ -267,7 +270,7 @@ func sysrootObjects(root string, machine elf.Machine) ([]string, error) {
 }
 
 func linuxMachine(arch string) (elf.Machine, error) {
-	machine := map[string]elf.Machine{"arm64": elf.EM_AARCH64, "amd64": elf.EM_X86_64, "loong64": elf.EM_LOONGARCH, "ppc64le": elf.EM_PPC64}[arch]
+	machine := map[string]elf.Machine{"arm64": elf.EM_AARCH64, "amd64": elf.EM_X86_64, "loong64": elf.EM_LOONGARCH, "ppc64le": elf.EM_PPC64, "386": elf.EM_386}[arch]
 	if machine == elf.EM_NONE {
 		return machine, fmt.Errorf("unsupported Linux architecture %s", arch)
 	}
@@ -431,6 +434,8 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 		runtimeData = runtimeLoong64
 	case elf.EM_PPC64:
 		runtimeData = runtimePPC64LE
+	case elf.EM_386:
+		runtimeData = runtime386
 	}
 	helper, err := parse(runtimeData)
 	if err != nil {
@@ -947,6 +952,9 @@ func supportedReloc(t elf.R_AARCH64) bool {
 func (p *Plan) bind(images []*image, index map[string]string) error {
 	if len(images) > 0 && images[0].effectiveMachine() == elf.EM_X86_64 {
 		return p.bindAMD64(images, index)
+	}
+	if len(images) > 0 && images[0].effectiveMachine() == elf.EM_386 {
+		return p.bindI386(images, index)
 	}
 	if len(images) > 0 && images[0].effectiveMachine() != elf.EM_AARCH64 {
 		return p.bindCross(images, index)
