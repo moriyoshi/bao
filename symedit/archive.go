@@ -268,7 +268,7 @@ func writeBSDArchive(members []ar.Member, symbols []indexed) ([]byte, error) {
 	}
 	word := 4
 	offsets, size, indexName := layout(word)
-	if size > 0xffffffff {
+	if uint64(size) > 0xffffffff {
 		word = 8
 		offsets, size, indexName = layout(word)
 	}
@@ -339,7 +339,7 @@ func writeCOFFArchive(members []ar.Member, symbols []indexed) ([]byte, error) {
 		offsets[i] = offset
 		offset += 60 + padded(len(m.Data))
 	}
-	if offset > 0xffffffff || len(members) > 0xffff {
+	if uint64(offset) > 0xffffffff || len(members) > 0xffff {
 		return nil, fmt.Errorf("COFF archive is too large for its symbol index")
 	}
 	out := make([]byte, 0, offset)

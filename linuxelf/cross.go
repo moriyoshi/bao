@@ -24,6 +24,13 @@ func (p *Plan) lowerTLSForMachine(m *image) error {
 }
 
 func (p *Plan) lowerDynamicTLS(m *image) error {
+	if m.effectiveMachine() == elf.EM_386 {
+		for _, s := range m.sections {
+			if s.flags&elf.SHF_TLS != 0 {
+				return fmt.Errorf("native thread-local storage (%s) is not yet supported on linux/386", s.name)
+			}
+		}
+	}
 	offsets := map[uint16]uint64{}
 	alignment := uint64(8)
 	var template []byte
@@ -68,7 +75,10 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 	if err := moveTemplateRelocs(m, offsets, sec); err != nil {
 		return err
 	}
-	desc := m.addSection(section{name: ".bao.tls_descriptors", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE, align: 8})
+	// A descriptor is two pointer words: the GNU2 thunk, then the template
+	// offset that native/tls.c reads as descriptor[1].
+	word := m.ptrSize()
+	desc := m.addSection(section{name: ".bao.tls_descriptors", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE, align: word})
 	type key struct {
 		sym  uint32
 		add  int64
@@ -107,9 +117,9 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 		}
 		d := &m.sections[desc]
 		off := uint64(len(d.data))
-		d.data = append(d.data, make([]byte, 16)...)
+		d.data = append(d.data, make([]byte, 2*word)...)
 		if !ld {
-			binary.LittleEndian.PutUint64(d.data[off+8:], uint64(offset))
+			m.putPtr(d.data[off+word:], uint64(offset))
 		}
 		if gnu2 {
 			if thunk == 0 {
@@ -118,7 +128,7 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 			d.relocs = append(d.relocs, reloc{off: off, sym: thunk, typ: elf.R_AARCH64(elf.R_X86_64_64)})
 		}
 		d.size = uint64(len(d.data))
-		idx := m.addSymbol(fmt.Sprintf("%stls_desc_%d", p.Namespace, len(descriptors)), desc, off, 16)
+		idx := m.addSymbol(fmt.Sprintf("%stls_desc_%d", p.Namespace, len(descriptors)), desc, off, 2*word)
 		if gnu2 {
 			p.TLSDescriptorSymbols = append(p.TLSDescriptorSymbols, m.symbols[idx].name)
 		}
@@ -287,6 +297,9 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 					binary.LittleEndian.PutUint16(s.data[r.off:], value)
 					continue
 				}
+			}
+			if m.effectiveMachine() == elf.EM_386 && i386TLS(elf.R_386(r.typ)) {
+				return fmt.Errorf("unsupported i386 TLS relocation %s in %s: native thread-local storage is not yet supported on linux/386", elf.R_386(r.typ), s.name)
 			}
 			if elf.ST_TYPE(m.symbols[r.sym].info) == elf.STT_TLS {
 				return fmt.Errorf("unsupported native TLS reference %d on %s", r.typ, m.arch())

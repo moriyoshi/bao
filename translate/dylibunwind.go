@@ -289,17 +289,17 @@ func (d *DylibImage) ehFrameRecords() ([]uint64, error) {
 	var fdes []uint64
 	b := d.Image[d.EHFrame.Start:d.EHFrame.End]
 	for off := 0; off+8 <= len(b); {
-		n := int(binary.LittleEndian.Uint32(b[off:]))
+		n := uint64(binary.LittleEndian.Uint32(b[off:]))
 		if n == 0 {
 			break
 		}
-		if n == 0xffffffff || off+4+n > len(b) {
+		if n == 0xffffffff || n > uint64(len(b)-off-4) {
 			return nil, fmt.Errorf("unsupported __eh_frame record at %#x", off)
 		}
 		if binary.LittleEndian.Uint32(b[off+4:]) != 0 {
 			fdes = append(fdes, d.EHFrame.Start+uint64(off))
 		}
-		off += 4 + n
+		off += 4 + int(n)
 	}
 	return fdes, nil
 }

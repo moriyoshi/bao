@@ -436,3 +436,48 @@ func TestCommonSymbolsAllocated(t *testing.T) {
 		t.Error("common with a non-power-of-two alignment accepted")
 	}
 }
+
+// TestValidateFramesHighLength checks that a record length with bit 31 set is
+// rejected rather than wrapping negative where int is 32 bits (GOARCH=386).
+func TestValidateFramesHighLength(t *testing.T) {
+	for _, n := range []uint32{0x80000000, 0xfffffffc, 0xffffffff} {
+		b := binary.LittleEndian.AppendUint32(nil, n)
+		b = append(b, make([]byte, 12)...)
+		if err := validateFrames(b); err == nil {
+			t.Errorf("length %#x was accepted", n)
+		}
+	}
+}
+
+// TestPointerWords checks the word size that init tables, TLS descriptors and
+// import fixups use: 8 bytes on the 64-bit targets, 4 on 386.
+func TestPointerWords(t *testing.T) {
+	for _, tc := range []struct {
+		machine elf.Machine
+		arch    string
+		size    uint64
+	}{{0, "arm64", 8}, {elf.EM_X86_64, "amd64", 8}, {elf.EM_LOONGARCH, "loong64", 8}, {elf.EM_PPC64, "ppc64le", 8}, {elf.EM_386, "386", 4}} {
+		m := &image{machine: tc.machine}
+		if m.ptrSize() != tc.size || uint64(PointerSize(tc.arch)) != tc.size {
+			t.Errorf("%s: pointer size %d, PointerSize %d, want %d", tc.arch, m.ptrSize(), PointerSize(tc.arch), tc.size)
+		}
+		b := make([]byte, 9)
+		for i := range b {
+			b[i] = 0xee
+		}
+		m.putPtr(b, 0x0102030405060708)
+		want := []byte{8, 7, 6, 5, 4, 3, 2, 1, 0xee}
+		if tc.size == 4 {
+			want = []byte{8, 7, 6, 5, 0xee, 0xee, 0xee, 0xee, 0xee}
+		}
+		if string(b) != string(want) {
+			t.Errorf("%s: putPtr wrote % x", tc.arch, b)
+		}
+		var p Plan
+		sect := m.addSection(section{name: ".d", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE})
+		p.addTLSDescriptor(m, sect, 0)
+		if s := m.symbols[len(m.symbols)-1]; s.size != 2*tc.size {
+			t.Errorf("%s: descriptor symbol size %d", tc.arch, s.size)
+		}
+	}
+}

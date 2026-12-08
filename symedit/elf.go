@@ -253,7 +253,7 @@ func (f *elfFile) droppedSections(e Edits) ([]int, error) {
 		members := f.section(i)
 		kept := false
 		for off := 4; off+4 <= len(members); off += 4 {
-			if m := int(le.Uint32(members[off:])); m < len(drop) && !drop[m] {
+			if m := le.Uint32(members[off:]); uint64(m) < uint64(len(drop)) && !drop[m] {
 				kept = true
 			}
 		}

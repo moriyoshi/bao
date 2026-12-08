@@ -29,6 +29,7 @@ func Targets() []Target {
 		{"linux/amd64", "x86_64-unknown-linux-gnu", "ELF (glibc)"},
 		{"linux/loong64", "loongarch64-unknown-linux-gnu", "ELF (glibc; experimental)"},
 		{"linux/ppc64le", "powerpc64le-unknown-linux-gnu", "ELF (glibc; experimental)"},
+		{"linux/386", "i686-unknown-linux-gnu", "ELF32 (glibc; experimental)"},
 		{"windows/amd64", "x86_64-pc-windows-gnu", "COFF"},
 		{"windows/arm64", "aarch64-pc-windows-gnullvm", "COFF"},
 	}
@@ -81,6 +82,10 @@ func Detect(path string) (target Target, archive bool, err error) {
 		if f, err := elf.NewFile(bytes.NewReader(b)); err == nil && f.Type == elf.ET_DYN {
 			f.Close()
 			name := map[elf.Machine]string{elf.EM_AARCH64: "linux/arm64", elf.EM_X86_64: "linux/amd64", elf.EM_LOONGARCH: "linux/loong64", elf.EM_PPC64: "linux/ppc64le"}[f.Machine]
+			if f.Machine == elf.EM_386 {
+				f.Close()
+				return target, false, fmt.Errorf("shared-object input is not yet supported on linux/386")
+			}
 			if f.Class != elf.ELFCLASS64 || f.Data != elf.ELFDATA2LSB || name == "" {
 				return target, false, fmt.Errorf("shared-object input requires a little-endian ELF64 Linux target, got %s/%s", f.Class, f.Machine)
 			}
@@ -135,6 +140,9 @@ func detectObject(b []byte) (Target, error) {
 			return Target{}, err
 		}
 		defer f.Close()
+		if f.Machine == elf.EM_386 && f.Class == elf.ELFCLASS32 && f.Data == elf.ELFDATA2LSB && f.Type == elf.ET_REL {
+			return ParseTarget("linux/386")
+		}
 		if f.Class != elf.ELFCLASS64 || f.Data != elf.ELFDATA2LSB || f.Type != elf.ET_REL {
 			return Target{}, fmt.Errorf("requires little-endian ELF64 relocatable objects, got %s/%s/%s", f.Class, f.Machine, f.Type)
 		}

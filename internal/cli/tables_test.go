@@ -366,3 +366,19 @@ func TestNeededOrder(t *testing.T) {
 		t.Fatalf("order %q, want %q", got, want)
 	}
 }
+
+func TestWriteAddressTableWord(t *testing.T) {
+	for _, tc := range []struct {
+		word int
+		want string
+	}{
+		{8, "DATA t<>+0(SB)/8, $a(SB)\nDATA t<>+8(SB)/8, $b(SB)\nGLOBL t<>(SB), NOPTR, $16\n"},
+		{4, "DATA t<>+0(SB)/4, $a(SB)\nDATA t<>+4(SB)/4, $b(SB)\nGLOBL t<>(SB), NOPTR, $8\n"},
+	} {
+		var b strings.Builder
+		writeAddressTable(&b, "t", []string{"a", "b"}, tc.word)
+		if b.String() != tc.want {
+			t.Errorf("word %d:\n%s", tc.word, b.String())
+		}
+	}
+}

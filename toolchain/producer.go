@@ -72,6 +72,8 @@ func DefaultLinker(target Target) string {
 		return "loongarch64-linux-gnu-ld"
 	case "linux/ppc64le":
 		return "powerpc64le-linux-gnu-ld"
+	case "linux/386":
+		return "i686-linux-gnu-ld"
 	default:
 		return "aarch64-linux-gnu-ld"
 	}

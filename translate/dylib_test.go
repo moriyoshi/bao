@@ -240,3 +240,17 @@ func TestAttachDylib(t *testing.T) {
 		t.Fatal("a selected name neither the object nor the dylib defines was accepted")
 	}
 }
+
+// TestEHFrameRecordsHighLength checks that an __eh_frame length with bit 31
+// set is rejected rather than wrapping negative where int is 32 bits
+// (GOARCH=386), which would move the cursor backwards.
+func TestEHFrameRecordsHighLength(t *testing.T) {
+	for _, n := range []uint32{0x80000000, 0xfffffff8, 0xfffffffc, 0xffffffff} {
+		b := binary.LittleEndian.AppendUint32(nil, n)
+		b = append(b, make([]byte, 12)...)
+		d := &DylibImage{Image: b, EHFrame: DylibRange{0, uint64(len(b))}}
+		if _, err := d.ehFrameRecords(); err == nil {
+			t.Errorf("length %#x was accepted", n)
+		}
+	}
+}

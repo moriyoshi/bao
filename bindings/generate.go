@@ -32,6 +32,9 @@ func Generate(out, pkg, target string, m Manifest, symbols []string) error {
 		return fmt.Errorf("invalid target")
 	}
 	arch := parts[1]
+	if arch == "386" {
+		return fmt.Errorf("typed bindings are not yet supported on %s", target)
+	}
 	goPath := filepath.Join(out, "symbols_"+parts[0]+"_"+arch+".go")
 	source, err := os.ReadFile(goPath)
 	if err != nil {

@@ -35,12 +35,12 @@ func isFat(data []byte) bool {
 
 func parseFat(data []byte) ([]fatSlice, bool, error) {
 	wide := be.Uint32(data) == fatMagic64
-	n := int(be.Uint32(data[4:]))
+	n := be.Uint32(data[4:])
 	entry := 20
 	if wide {
 		entry = 32
 	}
-	if 8+n*entry > len(data) {
+	if 8+uint64(n)*uint64(entry) > uint64(len(data)) {
 		return nil, false, errors.New("universal Mach-O architecture table is out of range")
 	}
 	slices := make([]fatSlice, n)

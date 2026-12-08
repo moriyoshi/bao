@@ -544,7 +544,7 @@ func (f *elfFile) compactSections(out *[]byte, index []int, place func(int, []by
 		old := (*out)[off : off+size]
 		members := append([]byte{}, old[:4]...)
 		for o := 4; o+4 <= len(old); o += 4 {
-			if m := int(le.Uint32(old[o:])); m < len(index) && index[m] >= 0 {
+			if m := le.Uint32(old[o:]); uint64(m) < uint64(len(index)) && index[m] >= 0 {
 				members = le.AppendUint32(members, uint32(index[m]))
 			}
 		}

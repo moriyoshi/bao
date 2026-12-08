@@ -11,11 +11,12 @@ import (
 // imports or unwind tables. Unrolled per-entry checks made the SSA prove pass
 // exhaust memory on large Windows ARM64 libraries. A Go table of accessor
 // function values would need one compiler-generated ABI wrapper per entry.
-func writeAddressTable(asm *strings.Builder, name string, symbols []string) {
+// word is the target's pointer width in bytes.
+func writeAddressTable(asm *strings.Builder, name string, symbols []string, word int) {
 	for i, symbol := range symbols {
-		fmt.Fprintf(asm, "DATA %s<>+%d(SB)/8, $%s(SB)\n", name, i*8, symbol)
+		fmt.Fprintf(asm, "DATA %s<>+%d(SB)/%d, $%s(SB)\n", name, i*word, word, symbol)
 	}
-	fmt.Fprintf(asm, "GLOBL %s<>(SB), NOPTR, $%d\n", name, len(symbols)*8)
+	fmt.Fprintf(asm, "GLOBL %s<>(SB), NOPTR, $%d\n", name, len(symbols)*word)
 }
 
 // goList formats composite literal elements, sixteen per line.
