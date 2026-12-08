@@ -297,7 +297,7 @@ void *bao_tls_lookup(const uintptr_t *descriptor) {
     return (char *)thread->data + offset;
 }
 
-#if defined(__aarch64__) || defined(__x86_64__)
+#if defined(__aarch64__) || defined(__x86_64__) || defined(__i386__)
 extern void bao_tls_thunk(void);
 extern void bao_tls_static_resolver(void);
 #endif
@@ -310,7 +310,7 @@ extern void bao_tls_static_resolver(void);
 int bao_tls_use_static(intptr_t offset, uintptr_t *const *descriptors, size_t count) {
     if (atomic_load_explicit(&ready, memory_order_acquire) == 0 || static_tls)
         return -1;
-#if defined(__aarch64__) || defined(__x86_64__)
+#if defined(__aarch64__) || defined(__x86_64__) || defined(__i386__)
     for (size_t i = 0; i < count; i++) {
         if (descriptors[i][0] != (uintptr_t)bao_tls_thunk || descriptors[i][1] >= initial_size)
             return -2;

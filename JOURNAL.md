@@ -8513,3 +8513,65 @@ for consumers; emulated execution only):
 Not run: the edited `ci/check.sh` itself (it needs Bazel) and hosted CI.
 
 Scratch: `.work/w386-s5/`.
+
+## 2026-12-08: linux/386 stage 6: -linux-static-tls
+
+Problem: `-linux-static-tls` was rejected on linux/386 ("static TLS is
+unsupported on 386"). Its stub module, resolver and loader were 64-bit
+only.
+
+Change:
+- `linuxelf/statictls.go`: `staticTLSStub32` builds the i386 stub.
+  - Layout: an ELF32 ET_DYN with 52-byte header, 32-byte program headers
+    (PT_LOAD, PT_DYNAMIC, PT_TLS, PT_GNU_STACK), 8-byte dynamic entries,
+    and a 16-byte null symbol.
+  - Its one relocation is `R_386_TLS_TPOFF` against symbol 0 in a DT_REL
+    table, because i386 glibc applies only REL dynamic relocations. The
+    relocated word holds the implicit addend 0. glibc adds
+    `st_value - l_tls_offset`, so the word becomes the block's negative
+    offset from the thread pointer (TLS variant II).
+- `linuxelf/native/386/thunk.S`: `bao_tls_static_resolver`
+  (`movl 4(%eax), %eax`). `tls.c` enables the descriptor repointing in
+  `bao_tls_use_static` for `__i386__`.
+  - All five helpers were regenerated in the CI image
+    (`bao-ci-cross`, same GCC 14.2.0). The arm64, amd64, loong64 and
+    ppc64le `runtime.bin` files are byte-identical.
+- `internal/cli`:
+  - memfd_create is syscall 356 on 386.
+  - The loader reads the link map's `l_ld` at 2 words, which is
+    `*linkMap+8` on 386; it was a hard-coded 16.
+- Tests:
+  - `TestStaticTLSStub` decodes the ELF32 REL stub.
+  - `linux386` and `linux386static` generated packages join the code-shape
+    and large-package compile tests.
+  - New `TestStaticTLSLinkMapWord`.
+- docs/linux.md: the 386 profile no longer rejects static TLS; the "386 TLS"
+  subsection describes it.
+
+Verification (aarch64 host, `bao-ci-cross` from stage 5, glibc 2.41, QEMU
+10.0.13, Go 1.26.11 purego consumers; emulated execution only):
+- The stage 3 thread-wave fixture, copied to `.work/w386-s6/fixture/`:
+  GNU2, GD and `-fno-plt` GD builds plus a TLS pointer initializer, with
+  3 waves of 32 exiting threads, destructor sums, a fork child and
+  finalization to live=0.
+  - With `-linux-static-tls`: static=true for all three, every check
+    passing at GOMAXPROCS 1 and 4, under QEMU's default and `max` CPU
+    models.
+  - With `-DBIG=16384` (a 49280-byte template): static=false (fallback),
+    all checks passing. The same build with
+    `GLIBC_TUNABLES=glibc.rtld.optional_static_tls=65536`: static=true,
+    all checks passing.
+  - Without the flag: static=false, all checks passing.
+- Negative control: a bao whose stub uses `R_386_TLS_TPOFF32` (the
+  positive, backward offset) still loads static TLS, but reads wrong
+  memory: "tls pointer initializer: (null)/7/5 env=1 threads=-8" at both
+  GOMAXPROCS values.
+- The stage 3 register probe passed 8 of 8 with the regenerated helper.
+- Byte identity: `.work/w386-s1/gen.sh` output for the four 64-bit targets
+  is identical to main (81e16e9).
+- `go vet ./...` and `GOARCH=386 go vet ./...` are clean, and
+  `go test -count=1 ./...` passes.
+
+Not measured: the exact size limit of i386's default spare static TLS.
+
+Scratch: `.work/w386-s6/`.

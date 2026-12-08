@@ -152,6 +152,18 @@ func generatedPackages() []generatedPackage {
 	packages = append(packages, generatedPackage{"linuxsostatic", "linux", "arm64", "symbols_linux_arm64", func(n int) ([]byte, []byte, error) {
 		return linuxSource(withStaticTLS(syntheticSharedObjectPlan(n), n), "linuxsostatic", []string{"answer"})
 	}})
+	// 386 has 4-byte words; its plans carry no local pointer fixups.
+	linux386 := func(n int) *linuxelf.Plan {
+		p := syntheticLinuxPlan(n)
+		p.Arch, p.LocalFixups = "386", nil
+		return p
+	}
+	packages = append(packages, generatedPackage{"linux386", "linux", "386", "symbols_linux_386", func(n int) ([]byte, []byte, error) {
+		return linuxSource(linux386(n), "linux386", []string{"answer"})
+	}})
+	packages = append(packages, generatedPackage{"linux386static", "linux", "386", "symbols_linux_386", func(n int) ([]byte, []byte, error) {
+		return linuxSource(withStaticTLS(linux386(n), n), "linux386static", []string{"answer"})
+	}})
 	packages = append(packages, generatedPackage{"darwindylib", "darwin", "arm64", "symbols_darwin_arm64", func(n int) ([]byte, []byte, error) {
 		return darwinSource(syntheticDylibPlan(n), "darwindylib", []string{"answer"}, nil, true)
 	}})
@@ -379,6 +391,22 @@ func TestWriteAddressTableWord(t *testing.T) {
 		writeAddressTable(&b, "t", []string{"a", "b"}, tc.word)
 		if b.String() != tc.want {
 			t.Errorf("word %d:\n%s", tc.word, b.String())
+		}
+	}
+}
+
+// TestStaticTLSLinkMapWord checks that the static TLS loader reads l_ld, the
+// link map's third word, at the target's word size.
+func TestStaticTLSLinkMapWord(t *testing.T) {
+	for arch, want := range map[string]string{"amd64": "*linkMap+16)", "386": "*linkMap+8)"} {
+		p := syntheticLinuxPlan(1)
+		p.Arch, p.LocalFixups = arch, nil
+		src, _, err := linuxSource(withStaticTLS(p, 1), "native", []string{"answer"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(src), want) {
+			t.Errorf("%s: static TLS loader lacks %q", arch, want)
 		}
 	}
 }
