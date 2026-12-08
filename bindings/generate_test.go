@@ -128,3 +128,49 @@ func TestBootstrapServesCgoBuilds(t *testing.T) {
 		}
 	}
 }
+
+func TestI386Adapter(t *testing.T) {
+	loc, stack, err := layout("linux/386", []string{"int8", "int64", "float64", "uint16", "float32", "pointer", "uintptr"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	offsets := []int{0, 4, 12, 20, 24, 28, 32}
+	for i, l := range loc {
+		if l.reg != "" || l.offset != offsets[i] {
+			t.Fatalf("param %d at %+v, want stack offset %d", i, l, offsets[i])
+		}
+	}
+	if stack != 36 {
+		t.Fatalf("stack %d", stack)
+	}
+	asm, err := callAssembly("linux/386", "native_call", Function{Params: []string{"int8", "int64", "uint16"}, Result: "float64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{" MOVL 4(SP),AX", " MOVBLSX 16(SI),AX", " MOVL 24(SI),AX\n MOVL AX,4(SP)\n MOVL 28(SI),AX\n MOVL AX,8(SP)", " MOVWLZX 32(SI),AX", " ANDL $~15,SP", " CALL CX", " FMOVDP F0,8(SI)", " LEAL -4(BP),SP"} {
+		if !strings.Contains(asm, want) {
+			t.Errorf("adapter lacks %q:\n%s", want, asm)
+		}
+	}
+	for result, want := range map[string]string{"int64": " MOVL DX,12(SI)", "float32": " FMOVFP F0,8(SI)", "uint8": " MOVL AX,8(SI)"} {
+		asm, err := callAssembly("linux/386", "native_call", Function{Result: result})
+		if err != nil || !strings.Contains(asm, want) {
+			t.Errorf("%s result lacks %q: %v\n%s", result, want, err, asm)
+		}
+	}
+	if a := accessor("386", "entry", "native_call"); !strings.Contains(a, "$0-4\n MOVL $native_call(SB),AX\n MOVL AX,ret+0(FP)") {
+		t.Errorf("accessor %s", a)
+	}
+	hooks, err := hookAssembly("linux", "386")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"DATA\t_cgo_init+0(SB)/4, $bao_cgo_init_thunk(SB)", "GLOBL\t_cgo_init(SB), DUPOK|NOPTR, $8", "GLOBL\tsyscall·cgo_libc_setuid(SB), DUPOK|NOPTR, $8", "JMP\tx_cgo_init_trampoline(SB)"} {
+		if !strings.Contains(hooks, want) {
+			t.Errorf("386 hooks lack %q", want)
+		}
+	}
+	if hooks, _ := hookAssembly("linux", "amd64"); !strings.Contains(hooks, "DATA\t_cgo_init+8(SB)/8, $0\nGLOBL\t_cgo_init(SB), DUPOK|NOPTR, $16") || !strings.Contains(hooks, "These 16-byte DUPOK definitions take precedence over the\n// 8-byte runtime placeholders") {
+		t.Error("64-bit hook text changed")
+	}
+}

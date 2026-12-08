@@ -15,6 +15,10 @@ real abstract-origin/specification chains. Linux GCC also folds identical
 function bodies and emits only a typed abstract/declaration record for one
 export; external object symbol definitions disambiguate it.
 
+`c_elf386.bin` is `infer.c` built by GCC 14.2 for i686 Linux (ELF32), where
+pointers, `uintptr_t` and `size_t` are 4 bytes; inference must reach the same
+signatures as on the 64-bit objects.
+
 `c_no_debug_elf.bin` keeps normal runtime unwind metadata but has no source
 DWARF. It must not infer function signatures. `cc_macho.bin` uses the Win64
 calling convention on an x86-64 Mach-O input and must be rejected. Other

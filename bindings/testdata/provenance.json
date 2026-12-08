@@ -5,7 +5,8 @@
     "macho_c": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
     "rust": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
     "elf_c": "gcc/g++ (Debian 14.2.0-19) 14.2.0, Linux arm64",
-    "elf_image": "bao-cross-investigation:20261108 sha256:24a552d0ae99460f8b786bd14a919e251b02d4a4f0c61660fa2db585e2828d3d"
+    "elf_image": "bao-cross-investigation:20261108 sha256:24a552d0ae99460f8b786bd14a919e251b02d4a4f0c61660fa2db585e2828d3d",
+    "elf386_c": "i686-linux-gnu-gcc (Debian 14.2.0-19) 14.2.0, Debian snapshot 20261108T000000Z gcc-14-i686-linux-gnu=14.2.0-19cross1, in bao-cpp-cross:20261108 plus the i686 cross packages"
   },
   "commands": {
     "c_macho.bin": [
@@ -81,6 +82,13 @@
       "-O2",
       "-c",
       "/fixtures/infer.c"
+    ],
+    "c_elf386.bin": [
+      "i686-linux-gnu-gcc",
+      "-O2",
+      "-gdwarf-4",
+      "-c",
+      "/fixtures/infer.c"
     ]
   },
   "files": {
@@ -95,6 +103,7 @@
     "infer.rs": "612c255cb4ff82e0a1344abfe18121b8d96a2377a6537cc9f71fc8aa70dd4aec",
     "infer_callconv.c": "d6d109b2aeda7ef4215bb8f411f9363c1c16db4e4607458a66ca99fe4277ab4d",
     "rust_elf.bin": "107cad01d60b664e17042a7eb2e110458588744d92f83650b131d21a50e7f2d6",
-    "rust_macho.bin": "01cc7a1dc8b8cb88d786dc82f20f7aee2df8b4369848a36e02c87efeb6ce5a37"
+    "rust_macho.bin": "01cc7a1dc8b8cb88d786dc82f20f7aee2df8b4369848a36e02c87efeb6ce5a37",
+    "c_elf386.bin": "e4f6a71d48324db04f6a0c1c1d3fda9cabd7cc0c741b0889970665027c5d4387"
   }
 }

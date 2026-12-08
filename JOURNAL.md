@@ -8344,3 +8344,114 @@ Limitations:
 - Only emulated execution ran.
 
 Scratch: `.work/w386-s3/`.
+
+## 2026-12-08: linux/386 stage 4: typed bindings
+
+Problem: linux/386 rejected `-bindings`. The generated adapters, call frame,
+hook assembly, DWARF inference and bundled bootstrap all assumed 64-bit
+targets.
+
+Change:
+- `bindings/asm.go`:
+  - `layout("linux/386")` places every argument on the stack: 4-byte slots,
+    and 8 bytes for int64, uint64 and float64.
+  - The 386 adapter takes the frame from 4(SP), as `runtime.asmcgocall`
+    passes it on the g0 stack.
+  - It keeps the frame in ESI and the entry stack in EBP, so a callee that
+    pops arguments cannot skew the stack. It saves ESI/EBP and leaves
+    EBX/EDI alone.
+  - It aligns the stack to 16 bytes. It extends int8/uint8/int16/uint16
+    with MOVBLSX/MOVBLZX/MOVWLSX/MOVWLZX and copies 64-bit values as two
+    words.
+  - Results are stored from EAX, EDX:EAX, or with FMOVDP/FMOVFP, so x87 ST0
+    is popped.
+  - Accessors are `$0-4` with MOVL.
+- `bindings/generate.go`: on 386 the call frame is
+  `{fn uintptr; _ uint32; result uint64; args [32]uint64}`, so the adapters
+  read result at 8 and args from 16 as on the other targets. The 64-bit
+  frame text is unchanged.
+- `bindings/hooks.go`:
+  - A 386 hook thunk with CX as scratch: rt0_go calls `_cgo_init` with its
+    arguments on the stack, which the tail jump to
+    `x_cgo_init_trampoline` keeps.
+  - On 386 the `_cgo_init` and syscall hook slots are 8-byte DUPOK symbols
+    with `/4` words. The 64-bit hook text is unchanged.
+- `bindings/bootstrap`: purego v0.11.3's `asm_386.s`, `trampolines_386.s`
+  and `trampolines_linux_386.s` are copied unchanged, with their SHA-256
+  hashes added to `provenance.json`.
+- `bindings/dwarf.go`: an i386 ELF32 relocatable object is accepted. The
+  pointer width comes from each compile unit's address size, and mixed
+  sizes are rejected. Pointers must be that wide. `uintptr_t`, `size_t` and
+  `usize` map to `uintptr` when their underlying type is pointer-width.
+- `internal/cli`: stage 2's typed-bindings rejection on linux/386 is
+  removed.
+- README:
+  - The linux/386 row's cgo column reads "Executed under QEMU".
+  - A new consumer rule: the application's cgo code must live in a package
+    that does not import the generated package (finding below).
+- docs/linux.md: describes 386 typed bindings.
+
+Finding (all Linux targets): an application whose cgo code is in a package
+that imports the Bao package cannot use Go's internal linker. That includes
+cgo code in `main`.
+- Cause: for a cgo package, cmd/go test-links `_cgo_.o` with the `.syso` files
+  of the package and all its dependencies
+  (`cmd/go/internal/work/exec.go`, Go 1.26.11). The image's imports are
+  unresolved there, so cmd/go writes `dynimportfail`. cmd/link then
+  requires external linking: "some packages could not be built to support
+  internal linking ([main])".
+- Bao's own suites always put the dependency in a separate `cgodep`
+  package, so this never showed.
+- Confirmed natively on arm64 with a fresh typed package: cgo in `main`
+  failed to link, while the same code in `cgodep` linked and printed
+  `35 42`. The same happened on 386 under QEMU.
+
+Verification (aarch64 host; GCC 14.2.0, glibc 2.41 and QEMU 10.0.13 in
+`bao-cross-386:scratch`; Go 1.27.4 for Bao and 1.26.11 for consumers):
+- Fixture (`.work/w386-s4/fixture/run.sh`):
+  - `bind.c` has 16 exports covering every scalar width, mixed 4- and
+    8-byte slots, a 10-argument call, `size_t` and pointers, a void
+    out-parameter, float/double results called 20 times, and an x87-state
+    reader (`fnstenv`).
+  - It was compiled `-O2 -g -fPIC` and translated with
+    `-bindings dwarf`.
+  - Consumers (all emulated): `CGO_ENABLED=0`; `CGO_ENABLED=1` with no cgo
+    dependency; and `CGO_ENABLED=1` with a `cgodep` package and
+    `-ldflags=-linkmode=internal`. The cgo builds ran in the container with
+    the host's Go 1.26.11 mounted and `CC=i686-linux-gnu-gcc`.
+  - All 6 runs (GOMAXPROCS 1 and 4) printed the native C control's line,
+    including `x87=0xffff` (empty after one double result).
+  - `go tool nm`: an 8-byte `_cgo_init` in all three builds. `x_cgo_init` is
+    the 1-byte placeholder without runtime/cgo and runtime/cgo's 84-byte
+    TEXT with it.
+- Negative control: replacing FMOVDP/FMOVFP with non-popping FMOVD/FMOVF
+  failed with `x87=0x73fff` (one register left on the stack).
+  - Under QEMU the values stay correct even after 20 leaked results. QEMU
+    does not model x87 stack overflow, and after eight pushes the stack
+    wraps until it reads as empty.
+  - An earlier fixture that read the state only after 20 calls therefore
+    passed the control. The check now reads it after the first call.
+- Byte identity: `.work/w386-s4/gen-bind.sh` built typed packages of the
+  same fixture for arm64, amd64, loong64 and ppc64le with the stage 3 binary
+  and this one. Every generated file and `.syso` is identical. The one
+  exception is `bao-bootstrap-provenance.json`, which gains the three 386
+  entries.
+- Tests:
+  - New: `TestInferI386ELF32` on a new fixture, `c_elf386.bin`
+    (`i686-linux-gnu-gcc -O2 -gdwarf-4 -c infer.c`, recorded in
+    `testdata/provenance.json`). It infers the same manifest as the 64-bit
+    objects and rejects callbacks, aggregates and varargs.
+  - New: `TestPointerWidthFollowsAddressSize` and `TestI386Adapter`
+    (layout, adapter instructions, accessor, and 386 and unchanged 64-bit
+    hook text).
+  - `go vet` is clean on both architectures and `go test ./...` passes.
+    `GOARCH=386 go test -exec qemu-i386` passes for `./bindings` and
+    `./linuxelf`.
+
+Limitations:
+- purego's linux/386 support is Tier 2.
+- Struct-by-value, callbacks and varargs remain unsupported, as on other
+  targets.
+- Only emulated execution ran.
+
+Scratch: `.work/w386-s4/`.

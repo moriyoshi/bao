@@ -218,3 +218,37 @@ func TestSameOriginConflictingSignaturesAndPartialDebugRejected(t *testing.T) {
 		t.Fatal("line-table-only information guessed zero parameters and void result")
 	}
 }
+
+// TestInferI386ELF32 infers the C fixture's signatures from an i686 object,
+// whose 4-byte uintptr_t must still become uintptr.
+func TestInferI386ELF32(t *testing.T) {
+	got, err := Infer("i386 C object", fixture(t, "c_elf386.bin"), []string{"infer_mix", "infer_pointer", "infer_void", "infer_optimized", "infer_inline"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Manifest{Schema: 1, ABI: "c", Functions: []Function{{Name: "InferMix", Symbol: "infer_mix", Params: []string{"int8", "uint16", "int32", "uint64", "float32", "float64"}, Result: "uint64"}, {Name: "InferPointer", Symbol: "infer_pointer", Params: []string{"pointer", "uintptr"}, Result: "uintptr"}, {Name: "InferVoid", Symbol: "infer_void", Params: []string{}, Result: "void"}, {Name: "InferOptimized", Symbol: "infer_optimized", Params: []string{"int32", "float64"}, Result: "int32"}, {Name: "InferInline", Symbol: "infer_inline", Params: []string{"uint64", "uint32"}, Result: "uint64"}}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("i386 inference:\n%+v\nwant %+v", got, want)
+	}
+	for _, symbol := range []string{"infer_callback", "infer_aggregate", "infer_variadic"} {
+		if _, err := Infer("i386 C object", fixture(t, "c_elf386.bin"), []string{symbol}); err == nil {
+			t.Errorf("%s accepted on i386", symbol)
+		}
+	}
+}
+
+// TestPointerWidthFollowsAddressSize checks that a pointer must be as wide as
+// the compile unit's addresses: 4 bytes in an i386 unit, 8 otherwise.
+func TestPointerWidthFollowsAddressSize(t *testing.T) {
+	for _, tc := range []struct {
+		ptr, size int64
+		ok        bool
+	}{{4, 4, true}, {4, 8, false}, {8, 8, true}, {8, 4, false}, {0, 8, true}} {
+		pointer := node(1, dwarf.TagPointerType, field(dwarf.AttrByteSize, tc.size))
+		tree := &dwarfTree{nodes: map[dwarf.Offset]*dwarfNode{1: pointer}, ptr: tc.ptr}
+		got, err := tree.scalarReference(dwarf.Offset(1), false, map[dwarf.Offset]bool{})
+		if (err == nil) != tc.ok || tc.ok && got != "pointer" {
+			t.Errorf("address size %d, pointer size %d: %q %v", tc.ptr, tc.size, got, err)
+		}
+	}
+}
