@@ -134,7 +134,7 @@ a C compiler.
 | linux/amd64 | Maintained | Same | QEMU in Docker locally; a native runner in hosted CI | Bootstrap alone under emulation, not with a translated library |
 | linux/loong64 | Experimental | Same | QEMU | Executed under QEMU |
 | linux/ppc64le | Experimental | Same | QEMU | Executed under QEMU |
-| linux/386 | [In progress](docs/linux.md#386) | PIC objects and archives | QEMU | Executed under QEMU |
+| linux/386 | [In progress](docs/linux.md#386) | PIC objects, archives and Rust staticlibs | QEMU | Executed under QEMU |
 | windows/amd64 | [Producer profiles](docs/windows.md#producer-reference) | COFF objects, archives, Cargo staticlibs; [DLLs](docs/windows.md#dll-input) | Wine | Executed under Wine with LLVM-MinGW |
 | windows/arm64 | Same | Same | Wine (arm64) | Cross-linked, not executed |
 

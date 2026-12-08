@@ -405,5 +405,8 @@ func buildEnv(goos, arch, work string) []string {
 	if arch == "ppc64le" {
 		env = append(env, "GOPPC64=power8")
 	}
+	if arch == "386" {
+		env = append(env, "GO386=sse2")
+	}
 	return env
 }

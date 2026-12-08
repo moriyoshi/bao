@@ -29,3 +29,15 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
     && rm -rf /var/lib/apt/lists/*
 RUN ln -s /usr/bin/clang++-19 /usr/local/bin/clang++
 RUN rustup target add loongarch64-unknown-linux-gnu powerpc64le-unknown-linux-gnu x86_64-unknown-linux-gnu
+# linux/386 (i686) cross tools from the same snapshot, in their own layers so
+# the image above keeps its digest-stable cache.
+RUN apt-get -o Acquire::Check-Valid-Until=false update \
+    && apt-get install -y --no-install-recommends \
+    gcc-i686-linux-gnu=4:14.2.0-1 \
+    gcc-14-i686-linux-gnu=14.2.0-19cross1 \
+    g++-i686-linux-gnu=4:14.2.0-1 \
+    g++-14-i686-linux-gnu=14.2.0-19cross1 \
+    binutils-i686-linux-gnu=2.44-3 \
+    libc6-dev-i386-cross=2.41-11cross1 \
+    && rm -rf /var/lib/apt/lists/*
+RUN rustup target add i686-unknown-linux-gnu

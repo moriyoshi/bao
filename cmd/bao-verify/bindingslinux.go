@@ -12,13 +12,16 @@ var scalarBindingSymbols = []string{"bao_scalar_tls_next", "bao_scalar_ints", "b
 
 func (h *harness) bindingsLinux() {
 	arch := strings.TrimPrefix(h.target, "linux/")
-	check(arch == "arm64" || arch == "loong64" || arch == "ppc64le", "unsupported typed Linux target %s", h.target)
+	check(arch == "arm64" || arch == "loong64" || arch == "ppc64le" || arch == "386", "unsupported typed Linux target %s", h.target)
 	triple, compiler, linker, qemu := "aarch64-linux-gnu", "gcc", "ar", ""
 	if arch == "loong64" {
 		triple, compiler, linker, qemu = "loongarch64-linux-gnu", "loongarch64-linux-gnu-gcc", "loongarch64-linux-gnu-ar", "qemu-loongarch64"
 	}
 	if arch == "ppc64le" {
 		triple, compiler, linker, qemu = "powerpc64le-linux-gnu", "powerpc64le-linux-gnu-gcc", "powerpc64le-linux-gnu-ar", "qemu-ppc64le"
+	}
+	if arch == "386" {
+		triple, compiler, linker, qemu = "i686-linux-gnu", "i686-linux-gnu-gcc", "i686-linux-gnu-ar", "qemu-i386"
 	}
 	imageID := strings.TrimSpace(string(h.run("bindings-image.log", h.root, nil, "docker", "image", "inspect", h.image, "--format", "{{.Id}} {{.Architecture}}")))
 	lbao := h.linuxProducer("bindings-bao-build.log")
@@ -104,7 +107,7 @@ func (h *harness) bindingsLinux() {
 }
 
 func (h *harness) bindingsLinuxRust(bao, arch, triple, sysroot, qemu string) {
-	rustTarget := map[string]string{"arm64": "aarch64-unknown-linux-gnu", "loong64": "loongarch64-unknown-linux-gnu", "ppc64le": "powerpc64le-unknown-linux-gnu"}[arch]
+	rustTarget := map[string]string{"arm64": "aarch64-unknown-linux-gnu", "loong64": "loongarch64-unknown-linux-gnu", "ppc64le": "powerpc64le-unknown-linux-gnu", "386": "i686-unknown-linux-gnu"}[arch]
 	compile := "rustc --target " + rustTarget + " --crate-type staticlib --crate-name bao_linux_runtime --edition=2024 -O -g -Ccodegen-units=1 /src/lib.rs -o /work/rust-library.a"
 	h.run("bindings-rust-native-build.log", h.root, nil, "docker", "run", "--rm", "--pull=never", "--network", "none", "-v", filepath.Join(h.root, "examples/linux_runtime/src")+":/src:ro", "-v", h.dst+":/work", "--entrypoint", "/bin/sh", h.image, "-c", compile)
 	archive := filepath.Join(h.dst, "rust-library.a")
