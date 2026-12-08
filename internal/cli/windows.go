@@ -161,7 +161,7 @@ func windowsSource(p *pecoff.Plan, pkg string) ([]byte, []byte, error) {
 	// Per-entry native addresses live in assembler tables walked by one loop
 	// each in init; see writeAddressTable.
 	addressTable := func(name string, symbols []string) {
-		writeAddressTable(&asm, name, symbols)
+		writeAddressTable(&asm, name, symbols, 8)
 		accessor(name, name+"<>")
 	}
 	tableSymbols := func(ts []pecoff.Table) []string {

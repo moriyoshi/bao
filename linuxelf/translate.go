@@ -113,7 +113,7 @@ func (p *Plan) Runtime(name string) string { return p.Namespace + name }
 // addTLSDescriptor names the descriptor at off in m's section sect.
 func (p *Plan) addTLSDescriptor(m *image, sect uint16, off uint64) {
 	name := fmt.Sprintf("%stls_slot_%d", p.Namespace, len(p.TLSDescriptorSymbols))
-	m.addSymbol(name, sect, off, 16)
+	m.addSymbol(name, sect, off, 2*m.ptrSize())
 	p.TLSDescriptorSymbols = append(p.TLSDescriptorSymbols, name)
 }
 
@@ -513,7 +513,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 				return nil, fmt.Errorf("unsupported allocated ELF section flags in %s", s.name)
 			}
 			if s.typ == elf.SHT_INIT_ARRAY || s.typ == elf.SHT_FINI_ARRAY {
-				if s.size%8 != 0 {
+				if s.size%m.ptrSize() != 0 {
 					return nil, fmt.Errorf("unsupported initializer table layout")
 				}
 				priority := 65535
@@ -536,7 +536,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 					name = fmt.Sprintf("%sfinis_%d_%d", p.Namespace, oi, si)
 				}
 				m.addSymbol(name, uint16(si), 0, s.size)
-				table := Table{Symbol: name, Count: int(s.size / 8), Priority: priority}
+				table := Table{Symbol: name, Count: int(s.size / m.ptrSize()), Priority: priority}
 				if finalizer {
 					p.Finalizers = append(p.Finalizers, table)
 				} else {
@@ -895,7 +895,7 @@ func moveTemplateRelocs(m *image, offsets map[uint16]uint64, template uint16) er
 			if uint32(r.typ) != abs {
 				return fmt.Errorf("unsupported relocation %d in native TLS template %s; only absolute pointers are supported", r.typ, s.name)
 			}
-			if r.off+8 > uint64(len(s.data)) {
+			if r.off+m.ptrSize() > uint64(len(s.data)) {
 				return fmt.Errorf("absolute pointer outside native TLS template %s", s.name)
 			}
 			if _, tls := offsets[sym.sect]; tls || elf.ST_TYPE(sym.info) == elf.STT_TLS {
@@ -1138,17 +1138,18 @@ func (p *Plan) bind(images []*image, index map[string]string) error {
 // per GOT slot would overflow Go's function table, since the image is text.
 func (p *Plan) importFixup(m *image, si int, r reloc, b Import) error {
 	s := &m.sections[si]
-	if s.flags&elf.SHF_WRITE == 0 && !inRanges(s.writable, r.off, 8) || r.off+8 > uint64(len(s.data)) {
+	word := m.ptrSize()
+	if s.flags&elf.SHF_WRITE == 0 && !inRanges(s.writable, r.off, word) || r.off+word > uint64(len(s.data)) {
 		return fmt.Errorf("dynamic absolute pointer must be writable native data")
 	}
 	if s.writable != nil {
 		p.Fixups = append(p.Fixups, Fixup{Location: p.SharedObject.BaseSymbol, Offset: r.off, Import: b.Local, Addend: r.add})
 	} else {
 		name := fmt.Sprintf("%sfixup_%d", p.Namespace, len(p.Fixups))
-		m.addSymbol(name, uint16(si), r.off, 8)
+		m.addSymbol(name, uint16(si), r.off, word)
 		p.Fixups = append(p.Fixups, Fixup{Location: name, Import: b.Local, Addend: r.add})
 	}
-	binary.LittleEndian.PutUint64(s.data[r.off:], 0)
+	m.putPtr(s.data[r.off:], 0)
 	return nil
 }
 

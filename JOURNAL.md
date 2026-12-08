@@ -7965,3 +7965,69 @@ Verification (aarch64 Linux host, Go 1.27.4, qemu-i386 8.2.2 user-mode):
   host. Only the equivalent plain `go vet` command ran.
 
 Scratch: `.work/386-negctl/`.
+
+## 2026-12-08: linux/386 stage 1: pointer-width words in Linux translation
+
+Decision: the user approved a seven-stage plan for an Experimental
+`linux/386` target, verified under QEMU, with one stacked PR per stage. The
+stages are word-size groundwork, then C without TLS, dynamic TLS, typed
+bindings, the cross image and suites, `-linux-static-tls`, and shared-object
+input. This entry covers stage 1, which adds no target and changes no
+behavior.
+
+Change: the words that Bao lays out in native data and generated code now
+take their width from the target, not a literal 8.
+- `linuxelf`:
+  - `image.ptrSize` and `putPtr`, plus the exported `PointerSize(arch)` (4
+    for `386`, 8 otherwise). `arch()` maps EM_386 to `386`; `parse` still
+    rejects ELF32.
+  - The init and fini table stride.
+  - TLS descriptors: two words, with the template offset in word 1, matching
+    `descriptor[1]` in `native/tls.c`.
+  - `addTLSDescriptor` symbol sizes and the TLS-template pointer bound in
+    `moveTemplateRelocs`.
+  - `importFixup` slots and shared-object TLS slot words.
+- `internal/cli` for Linux:
+  - `writeAddressTable` takes the word size; Windows and Darwin pass 8.
+  - Accessor frames are `$0-<word>`.
+  - Constructor and finalizer strides.
+  - Fixup addends wrap at the target width, so a negative addend still fits
+    a 32-bit `uintptr`.
+
+Left for later stages, because each is specific to an architecture or
+format that a later stage rewrites:
+- ELF64 object parsing and encoding (stage 2).
+- The aarch64 TLSDESC lowering and the 64-bit absolute relocations of
+  amd64, loong64 and ppc64le.
+- Shared-object dynamic relocation reading (stage 7).
+- The static-TLS stub (stage 6).
+- The `bindings` call frame and adapters. The plan listed these for stage 1,
+  but they are moved to stage 4: the 386 adapters are all new code, and a
+  layout change with no 386 consumer could not be tested.
+
+Verification (aarch64 Linux host, Go 1.27.4):
+- `go vet ./...` and `GOARCH=386 go vet ./...` are clean.
+- `go test -count=1 ./...` passes.
+- `GOARCH=386 go test -exec qemu-i386` passes for `./linuxelf` and
+  `./internal/cli` (qemu-i386 8.2.2).
+- New tests: `TestPointerWords` (word size, `putPtr` and descriptor size for
+  each machine, including EM_386) and `TestWriteAddressTableWord`.
+- Byte identity against the parent commit a75fae2, using
+  `.work/w386-s1/gen.sh`:
+  - In `bao-cpp-cross:20261108` (GCC 14.2.0), it compiles the
+    `.work/so-cross` fixture (TLS with a pointer initializer, constructors,
+    finalizers and import fixups).
+  - It runs `bao build` in static-archive and `-linux-shared-object` modes for
+    arm64-gd, amd64-gd, amd64-gnu2, loong64-gd and ppc64le-gd.
+  - All 36 generated `.syso`, `.go` and `.s` files and the manifests are
+    identical. `bao-build.json` differs only in temp paths and the `+dirty`
+    version stamp.
+  - The ppc64le static-archive build fails identically with both binaries:
+    an existing "unsupported PowerPC GD/LD TLS relocation sequence" at `-O2`.
+    So ppc64le is covered only in shared-object mode.
+- Negative control: making `PointerSize` return 4 for loong64 changes exactly
+  the loong64 `.syso`, `.go`, `.s` and manifest files in both modes.
+- Nothing was linked into a Go consumer or executed. The identical outputs
+  stand in for that.
+
+Scratch: `.work/w386-s1/`.

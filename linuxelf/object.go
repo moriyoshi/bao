@@ -285,6 +285,30 @@ func (m *image) effectiveMachine() elf.Machine {
 	}
 	return m.machine
 }
+
+// ptrSize is the width in bytes of a native pointer, and so of each word in
+// the tables and descriptors Bao lays out in native data.
+func (m *image) ptrSize() uint64 {
+	return uint64(PointerSize(m.arch()))
+}
+
+// putPtr stores v as one native pointer word.
+func (m *image) putPtr(b []byte, v uint64) {
+	if m.ptrSize() == 4 {
+		binary.LittleEndian.PutUint32(b, uint32(v))
+		return
+	}
+	binary.LittleEndian.PutUint64(b, v)
+}
+
+// PointerSize is the native pointer width in bytes on a Linux GOARCH.
+func PointerSize(arch string) int {
+	if arch == "386" {
+		return 4
+	}
+	return 8
+}
+
 func (m *image) arch() string {
 	switch m.effectiveMachine() {
 	case elf.EM_X86_64:
@@ -293,6 +317,8 @@ func (m *image) arch() string {
 		return "loong64"
 	case elf.EM_PPC64:
 		return "ppc64le"
+	case elf.EM_386:
+		return "386"
 	}
 	return "arm64"
 }
