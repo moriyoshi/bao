@@ -8675,3 +8675,99 @@ Not run:
   scripts are local.
 
 Scratch: `.work/w386-s7/`.
+
+## 2026-12-09: linux/386 shared objects with real Debian libraries
+
+Problem: the user asked for the linux/386 shared-object path (stage 7) to be
+tested with a real-world i386 library. Stage 7 had only the so-cross
+fixture. python-build-standalone, the arm64 entry's libpython source, ships
+no i686 Linux builds (its 20261201 and 20261110 releases have i686 only for
+Windows).
+
+Setup:
+- Libraries: Debian trixie i386 packages from the cross image's pinned
+  snapshot (snapshot.debian.org 20261108T000000Z), fetched with `apt-get
+  download` into `.work/w386-real/debs`:
+  - libpython3.13 3.13.5-2+deb13u5: `libpython3.13.so.1.0`, sha256
+    fa4233f75b4fea62..., 7.4 MB. It is not BIND_NOW, with relocations
+    15854 RELATIVE, 4414 `R_386_32`, 229 GLOB_DAT, 486 JUMP_SLOT and 5
+    TLS_DTPMOD32. Its 5 TLS offsets are local and GNU ld wrote them into
+    the GOT, so there is no DTPOFF32. It needs libm, libz, libexpat, libc
+    and ld-linux.so.2, and imports exp, log and pow at GLIBC_2.29.
+  - libsqlite3-0 3.46.1-7+deb13u2: `libsqlite3.so.0.8.6`, sha256
+    aa8c1f86b814191d..., BIND_NOW. Relocations: 1461 RELATIVE, 326
+    `R_386_32`, 54 GLOB_DAT and 1277 JUMP_SLOT; no TLS.
+- Sysroot: `bao-ci-cross`'s `/usr/i686-linux-gnu` copied to
+  `.work/w386-real/sysroot`, plus the Debian libz, libexpat and libsqlite3.
+- Bao: built from main a787ce5 with Go 1.27.4 for linux/arm64.
+- Translation: `bao build -target linux/386 -sysroot sysroot
+  -linux-system-library libz.so.1 -linux-system-library libexpat.so.1
+  -package py -o pkg libpython3.13.so.1.0`. It reported 531 imports, 1708
+  exports and one 7673476-byte image with pages up to 64 KiB. For sqlite:
+  100 imports, 1427 exports and a 1841508-byte image.
+- Consumers: Go 1.26.11, CGO_ENABLED=0 GOARCH=386, calling exports through
+  purego. All runs were under qemu-i386 10.0.13 in `bao-ci-cross` on the
+  aarch64 host, so this is emulated execution only.
+
+libpython (`.work/w386-real/run.sh`):
+- The consumer calls `Py_Initialize`, `PyRun_SimpleString(smoke.py)` and
+  `Py_FinalizeEx`.
+- smoke.py covers zlib, five hash algorithms, libm through math and cmath,
+  big integers, json, re, ElementTree and pyexpat, pickle, csv, random,
+  unicodedata, datetime, struct and array, a socketpair with select, 16
+  threads with `threading.local`, a traceback and gc. It prints a sha256
+  digest of its output.
+- It avoids `lib-dynload` extensions. Those need libpython's symbols in the
+  executable's dynamic table, which Bao does not provide (docs/linux.md).
+  decimal, fractions and statistics import `_contextvars` and so are left
+  out; the first run failed with `undefined symbol: PyContextVar_Type`.
+- The control is Debian's i386 `python3.13 -I smoke.py` under the same
+  QEMU. Bao's output differed from it only in `math.exp(1.5)` and
+  `math.pow(2.5, 3.7)`, by one unit in the last place.
+  - Cause: Go's 386 runtime runs `FLDCW runtime·controlWord64` (0x23f,
+    53-bit precision) in `asminit` on every thread, while a Linux process
+    starts in 64-bit extended precision. The i386 libm's x87 code rounds
+    differently under each.
+  - The same control with an `LD_PRELOAD` constructor that loads 0x23f
+    (`fpu53.c`) printed exactly Bao's values.
+- Result: all 12 Bao runs (3 each at GOMAXPROCS 1 and 4, under QEMU's
+  default and `max` CPU models) returned 0 from both calls. Their output was
+  byte-identical to that FPU-matched control (digest 8e16a89fb96c9c98...).
+- Two corrections to the smoke script along the way, both test issues and
+  not Bao faults:
+  - Embedded `Py_Initialize` keeps ASCII stdout under the C locale while
+    the `python3.13` command coerces it to UTF-8, so the script writes
+    UTF-8 bytes itself.
+  - A gc check depended on when automatic collection ran after
+    differently sized startups, so automatic collection is disabled around
+    it.
+
+sqlite (`.work/w386-real/sq-run.sh`):
+- The consumer runs query.sql statement by statement with
+  `sqlite3_prepare_v2` and prints rows as list mode does.
+  - query.sql: a 200000-row recursive CTE, a 5000-row table with an index,
+    BETWEEN ranges, JSON functions, Unicode string functions, GROUP BY and
+    a window function.
+  - Then 8 goroutines, each locked to its own OS thread, repeat the
+    script on private connections and compare.
+- The control is Debian's i386 `sqlite3 -batch :memory: < query.sql`, using
+  the same `libsqlite3.so.0` plus libreadline and libtinfo from the snapshot.
+- Result: all 12 runs printed output byte-identical to the control (19
+  lines), with 0 mismatches across the 8 threads and
+  `sqlite3_threadsafe()=1`.
+- A first version of the consumer passed `&db` and `&stmt` as plain
+  uintptrs through a wrapper without `//go:uintptrescapes`. New goroutines'
+  stacks grew under the calls, and sqlite3_open wrote to stale addresses.
+  The consumer now keeps everything C touches in `sqlite3_malloc` memory.
+  This was a consumer bug, not a Bao one.
+
+Negative control: libpython translated by stage 7's
+`.work/w386-s7/bao-slotaddend`, which takes JUMP_SLOT addends from the
+slot, hit SIGSEGV on 3 of 3 runs.
+
+Docs: the docs/linux.md 386 profile notes the x87 precision difference.
+
+Not run: native i386 hardware, an lld-linked library, and libpython's
+extension modules.
+
+Scratch: `.work/w386-real/`.

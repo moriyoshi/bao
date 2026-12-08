@@ -73,6 +73,13 @@ linked ELF32 [shared objects](#shared-objects), with these limits:
   registration also works.
 - Code must be PIC (`-fPIC`): an absolute reference to an import from code is
   rejected, as is a GOT reference without a base register.
+- Native code runs with Go's x87 precision. Go's 386 runtime sets the x87
+  control word to 53-bit precision (`runtime.controlWord64`) on every thread it
+  starts, while a C program on Linux starts in 64-bit extended precision. x87
+  code such as i386 libm can therefore round differently from the same library
+  in a C program. Under Bao, Debian's libpython printed `math.exp(1.5)` one
+  unit in the last place away from Debian's own `python3.13`, and matched it
+  once that program ran with Go's control word.
 
 Bao reads the i386 SHT_REL relocations, moves each implicit addend into the
 relocation and writes ELF32 RELA, which Go's linker reads. `%ebx`-relative PIC
