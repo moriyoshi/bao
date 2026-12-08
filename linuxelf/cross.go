@@ -24,13 +24,6 @@ func (p *Plan) lowerTLSForMachine(m *image) error {
 }
 
 func (p *Plan) lowerDynamicTLS(m *image) error {
-	if m.effectiveMachine() == elf.EM_386 {
-		for _, s := range m.sections {
-			if s.flags&elf.SHF_TLS != 0 {
-				return fmt.Errorf("native thread-local storage (%s) is not yet supported on linux/386", s.name)
-			}
-		}
-	}
 	offsets := map[uint16]uint64{}
 	alignment := uint64(8)
 	var template []byte
@@ -125,7 +118,7 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 			if thunk == 0 {
 				thunk = m.addSymbol(p.Runtime("tls_thunk"), 0, 0, 0)
 			}
-			d.relocs = append(d.relocs, reloc{off: off, sym: thunk, typ: elf.R_AARCH64(elf.R_X86_64_64)})
+			d.relocs = append(d.relocs, reloc{off: off, sym: thunk, typ: m.absReloc()})
 		}
 		d.size = uint64(len(d.data))
 		idx := m.addSymbol(fmt.Sprintf("%stls_desc_%d", p.Namespace, len(descriptors)), desc, off, 2*word)
@@ -298,8 +291,53 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 					continue
 				}
 			}
-			if m.effectiveMachine() == elf.EM_386 && i386TLS(elf.R_386(r.typ)) {
-				return fmt.Errorf("unsupported i386 TLS relocation %s in %s: native thread-local storage is not yet supported on linux/386", elf.R_386(r.typ), s.name)
+			if m.effectiveMachine() == elf.EM_386 {
+				t := elf.R_386(r.typ)
+				switch {
+				case t == elf.R_386_TLS_GD || t == elf.R_386_TLS_LDM:
+					if ri+1 >= len(rels) {
+						return fmt.Errorf("incomplete i386 GD/LD TLS sequence in %s", s.name)
+					}
+					call := rels[ri+1]
+					if err := validateI386TLSCall(s, r, call, m.symbols, p.tlsResolver(m)); err != nil {
+						return err
+					}
+					// The LEA's base register holds the GOT, so a GOTOFF
+					// operand addresses the descriptor itself.
+					idx, err := index(r, t == elf.R_386_TLS_LDM, false)
+					if err != nil {
+						return err
+					}
+					r.typ, r.sym, r.add = elf.R_AARCH64(elf.R_386_GOTOFF), idx, 0
+					out = append(out, r, call)
+					ri++
+					continue
+				case t == elf.R_386_TLS_LDO_32:
+					if err := foldI386TLSOffset(s, r, m.symbols, offsets, uint64(len(template))); err != nil {
+						return err
+					}
+					continue
+				case t == elf.R_386_TLS_GOTDESC:
+					if err := validateI386TLSLEA(s, r); err != nil {
+						return err
+					}
+					idx, err := index(r, false, true)
+					if err != nil {
+						return err
+					}
+					r.typ, r.sym, r.add = elf.R_AARCH64(elf.R_386_GOTOFF), idx, 0
+					out = append(out, r)
+					continue
+				case t == elf.R_386_TLS_DESC_CALL:
+					// A marker for linker relaxation only. The unchanged
+					// CALL *(%eax) enters the thunk stored in the descriptor.
+					if err := validateI386TLSDescriptorCall(s, r, m.symbols); err != nil {
+						return err
+					}
+					continue
+				case i386TLS(t):
+					return fmt.Errorf("unsupported i386 TLS model/relocation %s in %s; requires GNU GD/LD (___tls_get_addr) or GNU2 TLSDESC", t, s.name)
+				}
 			}
 			if elf.ST_TYPE(m.symbols[r.sym].info) == elf.STT_TLS {
 				return fmt.Errorf("unsupported native TLS reference %d on %s", r.typ, m.arch())
@@ -717,6 +755,9 @@ func dropTextLabels(m *image) {
 func (p *Plan) tlsResolver(m *image) string {
 	if m.effectiveMachine() == elf.EM_PPC64 {
 		return p.Runtime("tls_resolver")
+	}
+	if m.effectiveMachine() == elf.EM_386 {
+		return p.Runtime("tls_get_addr")
 	}
 	return p.Runtime("tls_lookup")
 }

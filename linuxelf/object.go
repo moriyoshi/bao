@@ -413,6 +413,11 @@ func (m *image) putPtr(b []byte, v uint64) {
 	binary.LittleEndian.PutUint64(b, v)
 }
 
+// absReloc is the machine's relocation for one absolute pointer word.
+func (m *image) absReloc() elf.R_AARCH64 {
+	return map[elf.Machine]elf.R_AARCH64{elf.EM_AARCH64: elf.R_AARCH64_ABS64, elf.EM_X86_64: elf.R_AARCH64(elf.R_X86_64_64), elf.EM_LOONGARCH: elf.R_AARCH64(elf.R_LARCH_64), elf.EM_PPC64: elf.R_AARCH64(elf.R_PPC64_ADDR64), elf.EM_386: elf.R_AARCH64(elf.R_386_32)}[m.effectiveMachine()]
+}
+
 // PointerSize is the native pointer width in bytes on a Linux GOARCH.
 func PointerSize(arch string) int {
 	if arch == "386" {

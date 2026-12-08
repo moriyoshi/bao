@@ -8239,3 +8239,108 @@ Limitations:
 - Only emulated execution ran.
 
 Scratch: `.work/w386-s2/`.
+
+## 2026-12-08: linux/386 stage 3: dynamic TLS
+
+Problem: after stage 2, linux/386 rejected every object with native
+thread-local storage. This stage adds the GNU GD/LD and GNU2 TLSDESC models,
+mirroring amd64.
+
+Change:
+- Lowering (`linuxelf/cross.go`, `linuxelf/i386.go`):
+  - `R_386_TLS_GD`/`R_386_TLS_LDM` on the LEA into EAX becomes
+    `R_386_GOTOFF` to a private 8-byte descriptor. The LEA's base or index
+    register holds the GOT, so GOT + (descriptor - GOT) is the descriptor.
+    Accepted LEA forms are `8D 04 /SIB no base` and `8D 80+r`.
+  - The call to `___tls_get_addr` must follow the LEA at once, either as
+    `E8` (PLT32 or PC32) or as `-fno-plt`'s `FF 93` (GOT32X or GOT32). The
+    call is renamed to the runtime's regparm(1) `bao_tls_get_addr`, which
+    wraps `bao_tls_lookup`. `R_386_TLS_LDO_32` folds into template offsets.
+  - `R_386_TLS_GOTDESC` becomes GOTOFF to a descriptor whose first word is an
+    `R_386_32` to `bao_tls_thunk`. `R_386_TLS_DESC_CALL` must mark
+    `FF 10` and is dropped. `_TLS_MODULE_BASE_` gives offset 0, as on amd64.
+  - Rejected: IE/LE, the Sun dialect (`__tls_get_addr` is no longer renamed
+    on i386; `R_386_TLS_GD_32` and similar are refused), and malformed
+    sequences.
+  - `image.absReloc` now supplies the per-machine pointer relocation for TLS
+    template pointers and descriptor thunk words. i386 TLS initializers that
+    point at image data work through this.
+- Native runtime:
+  - New `linuxelf/native/386/thunk.S`, built with `tls.c` by `bao-native`
+    as on amd64, and the ported amd64 thunk.
+  - Fast path: hash `%gs:0`, read `bao_tls_cache` through the GOT, check the
+    record's tp, return `data + offset - tp`. It spills ECX, EDX and ESI and
+    clobbers the flags.
+  - Slow path: preserve the flags and all general registers; XSAVE (mask
+    0xE7, sized from CPUID leaf 0xD) or FXSAVE without OSXSAVE; then call
+    `bao_tls_lookup`.
+  - `tls.c` gains `bao_tls_get_addr` for i386, and its comment gives the
+    record's data offset as one word (4 on i386).
+  - All five helpers were regenerated. The arm64, amd64, loong64 and ppc64le
+    `runtime.bin` files are byte-identical; only their manifest hashes
+    changed.
+- Docs: a docs/linux.md "386 TLS" subsection. The README row no longer says
+  "without TLS".
+
+Verification (aarch64 host, `bao-cross-386:scratch` from stage 2: GCC 14.2.0,
+glibc 2.41, QEMU 10.0.13; Go 1.27.4 for Bao, 1.26.11 for consumers; all
+consumers CGO_ENABLED=0 GOARCH=386 calling through purego; emulated
+execution only):
+- TLS fixture (`.work/w386-s3/fixture/run.sh`):
+  - The tlsfast library (`.work/tlsfast/src/fix.c`) was built three ways:
+    `-mtls-dialect=gnu2`, `=gnu`, and `=gnu -fno-plt`. With it is so-cross's
+    `lib.c`, whose TLS initializer points at image data.
+  - For each build: 3 waves of 32 exiting locked threads, checking fresh
+    template values, distinct blocks, 10000+ increments, `destroyed` +32 per
+    wave, `live` steady, and `__cxa_thread_atexit_impl` destructor sums. Then
+    a fork child creating 16 threads, then main-thread finalization to
+    live=0. The lib.c check printed `hello/7/5 env=1 threads=85`.
+  - Passed at GOMAXPROCS 1 and 4, under QEMU's default CPU model and
+    `QEMU_CPU=max`.
+- Probe fixture (`.work/w386-s3/probe/run.sh`):
+  - `probe.c` uses GD, LD and a 128-byte-aligned 512-byte block, with 8
+    threads.
+  - `probe386.S` loads patterns into EBX, ECX, EDX, ESI, EDI, XMM/YMM0-7 and
+    ST0/ST1. It makes a thread's first GNU2 access (slow path), then a second
+    (fast path), and compares every register.
+  - The fixture was built `-mtls-dialect=gnu2` (relocations include
+    `_TLS_MODULE_BASE_` and `LDO_32`) and `=gnu` (`TLS_GD`, `TLS_LDM`,
+    `LDO_32`).
+  - Passed with `QEMU_CPU=qemu32` (no OSXSAVE: FXSAVE path, avx=0) and
+    `max` (XSAVE, avx=1), at GOMAXPROCS 1 and 4: 8 of 8 runs.
+- Negative controls (helper rebuilt from an edited `thunk.S` with
+  `.work/w386-s3/neg/mk.sh`):
+  - Slow path without the EDI restore: probe bit 0x10 (EDI) on both CPU
+    models and both dialects, with the fast path clean.
+  - Fast path without the ESI restore: bit 0x8 (ESI) on the fast path only.
+    The GNU2 build's other code then hit #45's foreign-key abort.
+  - Forced `pxor %xmm0` and `fninit` after the lookup with the restores
+    removed:
+    - qemu32 shows 0x100c0 (ST0, ST1, XMM0).
+    - max shows 0xff00c0: all eight vector registers. glibc's own code
+      clobbers YMM state during the lookup, so the positive runs exercise
+      XRSTOR for real, unlike the amd64 environment of 2026-11-14.
+  - The same forced clobber with the restores intact passed everywhere.
+  - Earlier driver versions put `timeout` around `docker run`. The
+    container's PID 1 qemu ignored SIGTERM, so a hung control never ended.
+    The runner now runs `timeout` inside the container.
+- Regression:
+  - The stage 2 fixture passed 12 of 12.
+  - `.work/w386-s1/gen.sh` output for arm64, amd64 (GD, GNU2), loong64 and
+    ppc64le is byte-identical to main (81e16e9).
+- Tests:
+  - New: `TestI386GDLDLowering`, `TestI386GNU2Lowering` and
+    `TestI386TLSRejections` (ten forms), replacing stage 2's
+    `TestI386TLSRejected`.
+  - `go vet ./...` and `GOARCH=386 go vet ./...` are clean, and
+    `go test -count=1 ./...` passes.
+  - Under `qemu-i386`: `GOARCH=386 go test -exec qemu-i386` for
+    `./linuxelf` and `./toolchain`.
+
+Limitations:
+- AVX-512 state preservation is unverified.
+- Clang i386 TLS sequences are untested.
+- Static TLS (stage 6) and shared objects (stage 7) remain rejected.
+- Only emulated execution ran.
+
+Scratch: `.work/w386-s3/`.

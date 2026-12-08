@@ -19,7 +19,8 @@ typedef struct {
     BaoThread *thread;
 } BaoExitHook;
 
-// The thunks' fast paths read tp at offset 0 and data at offset 8.
+// The thunks' fast paths read tp at offset 0 and data one word later (offset
+// 8, or 4 on i386).
 struct BaoThread {
     _Atomic uintptr_t tp; // the owning thread's pointer, or 0 once released
     void *data;
@@ -391,6 +392,13 @@ uintptr_t bao_runtime_read_pointer(const void *place) {
     memcpy(&value, place, sizeof(value));
     return value;
 }
+#if defined(__i386__)
+// i386 GD and LD code calls ___tls_get_addr with its tls_index in EAX, which
+// Bao repoints at a descriptor: the template offset is its second word.
+__attribute__((regparm(1))) void *bao_tls_get_addr(const uintptr_t *descriptor) {
+    return bao_tls_lookup(descriptor);
+}
+#endif
 #if defined(__aarch64__)
 uintptr_t bao_tls_lookup_offset(const uintptr_t *descriptor) {
     return (uintptr_t)bao_tls_lookup(descriptor) - (uintptr_t)__builtin_thread_pointer();
