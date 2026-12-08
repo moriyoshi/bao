@@ -8,10 +8,11 @@ import (
 	"testing"
 )
 
-// soFixture describes a small AArch64 shared object: a read-only executable
-// segment holding the dynamic metadata, code and unwind tables, and a
-// writable segment at rw holding .dynamic, .init_array, GOT slots, data and
-// the TLS initializer.
+// soFixture describes a small shared object, AArch64 unless machine says
+// otherwise: a read-only executable segment holding the dynamic metadata,
+// code and unwind tables, and a writable segment at rw holding .dynamic,
+// .init_array, GOT slots, data and the TLS initializer. An i386 fixture is
+// ELF32 with REL tables, its addends written into the relocated slots.
 type soFixture struct {
 	machine  elf.Machine // AArch64 when zero
 	codeEnd  uint64      // end of the executable segment's memory
@@ -21,6 +22,10 @@ type soFixture struct {
 	extra    []dynReloc
 	noShdrs  bool
 	exportTL bool
+	imported string   // the import's name, puts when empty
+	foreign  bool     // also carry the other relocation format's table tag
+	relr     []uint64 // packed relative relocation entries
+	inPlace  map[uint64]uint64
 }
 
 const (
@@ -30,6 +35,7 @@ const (
 	soDynsym   = 0x200
 	soDynstr   = 0x300
 	soRela     = 0x400
+	soRelr     = 0x600
 	soDynSize  = 0xc0
 	soInitOff  = soDynSize        // .init_array
 	soGOT      = soInitOff + 8    // GLOB_DAT puts
@@ -55,6 +61,22 @@ func (o soFixture) build() []byte {
 	if o.machine == 0 {
 		o.machine = elf.EM_AARCH64
 	}
+	if o.imported == "" {
+		o.imported = "puts"
+	}
+	elf32 := o.machine == elf.EM_386
+	word, symEnt, relEnt, ehSize, phEnt, shEnt := uint64(8), 24, 24, 64, 56, 64
+	if elf32 {
+		word, symEnt, relEnt, ehSize, phEnt, shEnt = 4, 16, 8, 52, 32, 40
+	}
+	le := binary.LittleEndian
+	put := func(b []byte, v uint64) {
+		if elf32 {
+			le.PutUint32(b, uint32(v))
+		} else {
+			le.PutUint64(b, v)
+		}
+	}
 	typ := func(k soKind) elf.R_AARCH64 { return soType(o.machine, k) }
 	if o.codeEnd == 0 {
 		o.codeEnd = 0x1000
@@ -62,14 +84,21 @@ func (o soFixture) build() []byte {
 	if o.rw == 0 {
 		o.rw = 0x20000
 	}
-	le := binary.LittleEndian
 	rx := make([]byte, 0x1000)
 	rwData := make([]byte, soFileSize)
-	strtab := []byte("\x00puts\x00fn\x00obj\x00tv\x00")
+	strtab := []byte("\x00" + o.imported + "\x00fn\x00obj\x00tv\x00")
+	nameFn := uint32(len(o.imported) + 2)
 	copy(rx[soDynstr:], strtab)
 	sym := func(i int, name uint32, info byte, shndx uint16, value, size uint64) {
-		b := rx[soDynsym+24*i:]
+		b := rx[soDynsym+symEnt*i:]
 		le.PutUint32(b, name)
+		if elf32 {
+			le.PutUint32(b[4:], uint32(value))
+			le.PutUint32(b[8:], uint32(size))
+			b[12] = info
+			le.PutUint16(b[14:], shndx)
+			return
+		}
 		b[4] = info
 		le.PutUint16(b[6:], shndx)
 		le.PutUint64(b[8:], value)
@@ -79,14 +108,14 @@ func (o soFixture) build() []byte {
 	if o.exportTL {
 		tvBind = elf.STB_GLOBAL
 	}
-	sym(1, 1, byte(elf.STB_GLOBAL)<<4|byte(elf.STT_FUNC), 0, 0, 0)            // puts
-	sym(2, 6, byte(elf.STB_GLOBAL)<<4|byte(elf.STT_FUNC), 4, soText, 8)       // fn
-	sym(3, 9, byte(elf.STB_GLOBAL)<<4|byte(elf.STT_OBJECT), 9, o.rw+soObj, 8) // obj
-	sym(4, 13, byte(tvBind)<<4|byte(elf.STT_TLS), 8, 8, 8)                    // tv, TLS offset 8
-	le.PutUint32(rx[soText:], 0xd65f03c0)                                     // ret
-	le.PutUint32(rx[soText+4:], 0xd65f03c0)                                   // ret
-	le.PutUint32(rx[soEHFrame:], 0)                                           // terminator only
-	copy(rx[soEHHdr:], []byte{1, 0x1b, 0x03, 0x3b})                           // version, pcrel|sdata4
+	sym(1, 1, byte(elf.STB_GLOBAL)<<4|byte(elf.STT_FUNC), 0, 0, 0)                   // puts
+	sym(2, nameFn, byte(elf.STB_GLOBAL)<<4|byte(elf.STT_FUNC), 4, soText, 8)         // fn
+	sym(3, nameFn+3, byte(elf.STB_GLOBAL)<<4|byte(elf.STT_OBJECT), 9, o.rw+soObj, 8) // obj
+	sym(4, nameFn+7, byte(tvBind)<<4|byte(elf.STT_TLS), 8, 8, 8)                     // tv, TLS offset 8
+	le.PutUint32(rx[soText:], 0xd65f03c0)                                            // ret
+	le.PutUint32(rx[soText+4:], 0xd65f03c0)                                          // ret
+	le.PutUint32(rx[soEHFrame:], 0)                                                  // terminator only
+	copy(rx[soEHHdr:], []byte{1, 0x1b, 0x03, 0x3b})                                  // version, pcrel|sdata4
 	delta := int32(soEHFrame - (soEHHdr + 4))
 	le.PutUint32(rx[soEHHdr+4:], uint32(delta)) // eh_frame_ptr
 	relocs := []dynReloc{
@@ -106,22 +135,56 @@ func (o soFixture) build() []byte {
 	}
 	relocs = append(relocs, o.extra...)
 	for i, r := range relocs {
-		b := rx[soRela+24*i:]
-		le.PutUint64(b, r.off)
-		le.PutUint64(b[8:], uint64(r.sym)<<32|uint64(r.typ))
-		le.PutUint64(b[16:], uint64(r.add))
+		b := rx[soRela+relEnt*i:]
+		if !elf32 {
+			le.PutUint64(b, r.off)
+			le.PutUint64(b[8:], uint64(r.sym)<<32|uint64(r.typ))
+			le.PutUint64(b[16:], uint64(r.add))
+			continue
+		}
+		le.PutUint32(b, uint32(r.off))
+		le.PutUint32(b[4:], r.sym<<8|uint32(r.typ)&0xff)
+		// REL: the addend lives in the slot, a descriptor's in its argument.
+		at := r.off
+		if elf.R_386(r.typ) == elf.R_386_TLS_DESC {
+			at += 4
+		}
+		switch {
+		case at >= o.rw && at+4 <= o.rw+soFileSize:
+			le.PutUint32(rwData[at-o.rw:], uint32(r.add))
+		case at+4 <= uint64(len(rx)):
+			le.PutUint32(rx[at:], uint32(r.add))
+		}
+	}
+	for off, v := range o.inPlace {
+		put(rwData[off-o.rw:], v)
+	}
+	relTag, relSzTag, relEntTag, relSect, relType := elf.DT_RELA, elf.DT_RELASZ, elf.DT_RELAENT, ".rela.dyn", elf.SHT_RELA
+	foreign := elf.DT_REL
+	if elf32 {
+		relTag, relSzTag, relEntTag, relSect, relType = elf.DT_REL, elf.DT_RELSZ, elf.DT_RELENT, ".rel.dyn", elf.SHT_REL
+		foreign = elf.DT_RELA
 	}
 	dyn := [][2]uint64{
-		{uint64(elf.DT_RELA), soRela}, {uint64(elf.DT_RELASZ), uint64(24 * len(relocs))}, {uint64(elf.DT_RELAENT), 24},
-		{uint64(elf.DT_SYMTAB), soDynsym}, {uint64(elf.DT_STRTAB), soDynstr}, {uint64(elf.DT_STRSZ), uint64(len(strtab))}, {uint64(elf.DT_SYMENT), 24},
-		{uint64(elf.DT_INIT_ARRAY), o.rw + soInitOff}, {uint64(elf.DT_INIT_ARRAYSZ), 8},
+		{uint64(relTag), soRela}, {uint64(relSzTag), uint64(relEnt * len(relocs))}, {uint64(relEntTag), uint64(relEnt)},
+		{uint64(elf.DT_SYMTAB), soDynsym}, {uint64(elf.DT_STRTAB), soDynstr}, {uint64(elf.DT_STRSZ), uint64(len(strtab))}, {uint64(elf.DT_SYMENT), uint64(symEnt)},
+		{uint64(elf.DT_INIT_ARRAY), o.rw + soInitOff}, {uint64(elf.DT_INIT_ARRAYSZ), word},
 	}
 	if o.pie {
 		dyn = append(dyn, [2]uint64{uint64(elf.DT_FLAGS_1), uint64(elf.DF_1_PIE)})
 	}
+	if o.foreign {
+		dyn = append(dyn, [2]uint64{uint64(foreign), soRela})
+	}
+	if len(o.relr) != 0 {
+		for i, e := range o.relr {
+			put(rx[soRelr+uint64(i)*word:], e)
+		}
+		dyn = append(dyn, [2]uint64{uint64(dtRELR), soRelr}, [2]uint64{uint64(dtRELRSZ), uint64(len(o.relr)) * word}, [2]uint64{uint64(dtRELRENT), word})
+	}
 	for i, d := range dyn {
-		le.PutUint64(rwData[16*i:], d[0])
-		le.PutUint64(rwData[16*i+8:], d[1])
+		put(rwData[2*word*uint64(i):], d[0])
+		put(rwData[2*word*uint64(i)+word:], d[1])
 	}
 
 	// File: ELF header and program headers inside the first page, the
@@ -138,13 +201,13 @@ func (o soFixture) build() []byte {
 		align, entsize  uint64
 	}
 	shdrs := []shdr{{},
-		{".dynsym", elf.SHT_DYNSYM, elf.SHF_ALLOC, soDynsym, soDynsym, 5 * 24, 2, 4, 8, 24},
+		{".dynsym", elf.SHT_DYNSYM, elf.SHF_ALLOC, soDynsym, soDynsym, 5 * uint64(symEnt), 2, 4, word, uint64(symEnt)},
 		{".dynstr", elf.SHT_STRTAB, elf.SHF_ALLOC, soDynstr, soDynstr, uint64(len(strtab)), 0, 0, 1, 0},
-		{".rela.dyn", elf.SHT_RELA, elf.SHF_ALLOC, soRela, soRela, uint64(24 * len(relocs)), 1, 0, 8, 24},
+		{relSect, relType, elf.SHF_ALLOC, soRela, soRela, uint64(relEnt * len(relocs)), 1, 0, word, uint64(relEnt)},
 		{".text", elf.SHT_PROGBITS, elf.SHF_ALLOC | elf.SHF_EXECINSTR, soText, soText, 8, 0, 0, 4, 0},
-		{".eh_frame", elf.SHT_PROGBITS, elf.SHF_ALLOC, soEHFrame, soEHFrame, 4, 0, 0, 8, 0},
+		{".eh_frame", elf.SHT_PROGBITS, elf.SHF_ALLOC, soEHFrame, soEHFrame, 4, 0, 0, word, 0},
 		{".eh_frame_hdr", elf.SHT_PROGBITS, elf.SHF_ALLOC, soEHHdr, soEHHdr, 12, 0, 0, 4, 0},
-		{".dynamic", elf.SHT_DYNAMIC, elf.SHF_ALLOC | elf.SHF_WRITE, o.rw, 0x1000, soDynSize, 2, 0, 8, 16},
+		{".dynamic", elf.SHT_DYNAMIC, elf.SHF_ALLOC | elf.SHF_WRITE, o.rw, 0x1000, soDynSize, 2, 0, word, 2 * word},
 		{".tdata", elf.SHT_PROGBITS, elf.SHF_ALLOC | elf.SHF_WRITE | elf.SHF_TLS, o.rw + soTData, 0x1000 + soTData, 8, 0, 0, 8, 0},
 		{".data", elf.SHT_PROGBITS, elf.SHF_ALLOC | elf.SHF_WRITE, o.rw + soInitOff, 0x1000 + soInitOff, soTData - soInitOff, 0, 0, 8, 0},
 		{".shstrtab", elf.SHT_STRTAB, 0, 0, 0, 0, 0, 0, 1, 0},
@@ -158,13 +221,17 @@ func (o soFixture) build() []byte {
 		nameOff[i] = uint32(len(names))
 		names = append(append(names, s.name...), 0)
 	}
-	shstr := uint64(len(out)) + uint64(64*len(shdrs))
+	shstr := uint64(len(out)) + uint64(shEnt*len(shdrs))
 	if !o.noShdrs {
 		shdrs[len(shdrs)-1].off, shdrs[len(shdrs)-1].size = shstr, uint64(len(names))
 	}
 	for i, s := range shdrs {
-		b := make([]byte, 64)
-		if i > 0 {
+		b := make([]byte, shEnt)
+		if i > 0 && elf32 {
+			for j, v := range []uint64{uint64(nameOff[i]), uint64(s.typ), uint64(s.flags), s.addr, s.off, s.size, uint64(s.link), uint64(s.info), s.align, s.entsize} {
+				le.PutUint32(b[4*j:], uint32(v))
+			}
+		} else if i > 0 {
 			le.PutUint32(b, nameOff[i])
 			le.PutUint32(b[4:], uint32(s.typ))
 			le.PutUint64(b[8:], uint64(s.flags))
@@ -180,29 +247,48 @@ func (o soFixture) build() []byte {
 	}
 	out = append(out, names...)
 
-	copy(out, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+	class := byte(elf.ELFCLASS64)
+	if elf32 {
+		class = byte(elf.ELFCLASS32)
+	}
+	copy(out, []byte{0x7f, 'E', 'L', 'F', class, 1, 1})
 	le.PutUint16(out[16:], uint16(elf.ET_DYN))
 	le.PutUint16(out[18:], uint16(o.machine))
-	le.PutUint32(out[48:], map[elf.Machine]uint32{elf.EM_PPC64: 2, elf.EM_LOONGARCH: 0x43}[o.machine])
 	le.PutUint32(out[20:], 1)
-	le.PutUint64(out[32:], 64) // phoff
-	le.PutUint64(out[40:], shoff)
-	le.PutUint16(out[52:], 64)
-	le.PutUint16(out[54:], 56)
 	phdrs := []elf.ProgHeader{
 		{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_X, Off: 0, Vaddr: 0, Filesz: 0x1000, Memsz: o.codeEnd, Align: 0x10000},
 		{Type: elf.PT_LOAD, Flags: elf.PF_R | elf.PF_W, Off: 0x1000, Vaddr: o.rw, Filesz: soFileSize, Memsz: 0x200, Align: 0x10000},
-		{Type: elf.PT_DYNAMIC, Flags: elf.PF_R | elf.PF_W, Off: 0x1000, Vaddr: o.rw, Filesz: soDynSize, Memsz: soDynSize, Align: 8},
+		{Type: elf.PT_DYNAMIC, Flags: elf.PF_R | elf.PF_W, Off: 0x1000, Vaddr: o.rw, Filesz: soDynSize, Memsz: soDynSize, Align: word},
 		{Type: elf.PT_TLS, Flags: elf.PF_R, Off: 0x1000 + soTData, Vaddr: o.rw + soTData, Filesz: 8, Memsz: 16, Align: 8},
 		{Type: elf.PT_GNU_RELRO, Flags: elf.PF_R, Off: 0x1000, Vaddr: o.rw, Filesz: soObj, Memsz: soObj, Align: 1},
 		{Type: elf.PT_GNU_EH_FRAME, Flags: elf.PF_R, Off: soEHHdr, Vaddr: soEHHdr, Filesz: 12, Memsz: 12, Align: 4},
 	}
+	if elf32 {
+		// e_entry, e_phoff, e_shoff, e_flags, then the 16-bit sizes and counts.
+		le.PutUint32(out[28:], uint32(ehSize))
+		le.PutUint32(out[32:], uint32(shoff))
+		for i, v := range []int{ehSize, phEnt, len(phdrs), shEnt, len(shdrs), len(shdrs) - 1} {
+			le.PutUint16(out[40+2*i:], uint16(v))
+		}
+		for i, p := range phdrs {
+			b := out[ehSize+phEnt*i:]
+			for j, v := range []uint64{uint64(p.Type), p.Off, p.Vaddr, p.Vaddr, p.Filesz, p.Memsz, uint64(p.Flags), p.Align} {
+				le.PutUint32(b[4*j:], uint32(v))
+			}
+		}
+		return out
+	}
+	le.PutUint32(out[48:], map[elf.Machine]uint32{elf.EM_PPC64: 2, elf.EM_LOONGARCH: 0x43}[o.machine])
+	le.PutUint64(out[32:], uint64(ehSize)) // phoff
+	le.PutUint64(out[40:], shoff)
+	le.PutUint16(out[52:], uint16(ehSize))
+	le.PutUint16(out[54:], uint16(phEnt))
 	le.PutUint16(out[56:], uint16(len(phdrs)))
-	le.PutUint16(out[58:], 64)
+	le.PutUint16(out[58:], uint16(shEnt))
 	le.PutUint16(out[60:], uint16(len(shdrs)))
 	le.PutUint16(out[62:], uint16(len(shdrs)-1))
 	for i, p := range phdrs {
-		b := out[64+56*i:]
+		b := out[ehSize+phEnt*i:]
 		le.PutUint32(b, uint32(p.Type))
 		le.PutUint32(b[4:], uint32(p.Flags))
 		le.PutUint64(b[8:], p.Off)
@@ -216,7 +302,7 @@ func (o soFixture) build() []byte {
 }
 
 func TestDelinkSharedObject(t *testing.T) {
-	for _, machine := range []elf.Machine{elf.EM_AARCH64, elf.EM_X86_64, elf.EM_LOONGARCH, elf.EM_PPC64} {
+	for _, machine := range []elf.Machine{elf.EM_AARCH64, elf.EM_X86_64, elf.EM_LOONGARCH, elf.EM_PPC64, elf.EM_386} {
 		t.Run(machine.String(), func(t *testing.T) { testDelink(t, machine) })
 	}
 }
@@ -484,5 +570,128 @@ func TestWrapSharedObjectImports(t *testing.T) {
 		if err := d.wrapImports([]string{"puts"}, glue); err == nil || !strings.Contains(err.Error(), "the shared object itself defines __wrap_puts") {
 			t.Fatalf("library's own %v wrapper: %v", bind, err)
 		}
+	}
+}
+
+// i386 REL tables keep addends in the relocated slots, which glibc's ld.so
+// reads for every type except GLOB_DAT, JUMP_SLOT (whose slot holds a lazy
+// PLT address) and DTPMOD32; a descriptor's is in its argument word.
+func TestDelinkI386ImplicitAddends(t *testing.T) {
+	rw := uint64(0x20000)
+	find := func(m *image, off uint64) reloc {
+		t.Helper()
+		for _, r := range m.sections[1].relocs {
+			if r.off == off {
+				return r
+			}
+		}
+		t.Fatalf("no image relocation at %#x", off)
+		return reloc{}
+	}
+	d, err := delink(soFixture{machine: elf.EM_386, inPlace: map[uint64]uint64{rw + soDesc + 4: 4}, extra: []dynReloc{
+		{off: rw + soTData + 8, typ: elf.R_AARCH64(elf.R_386_JMP_SLOT), sym: 1, add: 0x1234},
+		{off: rw + soTData + 12, typ: elf.R_AARCH64(elf.R_386_TLS_DTPMOD32), sym: 4, add: 0x55},
+		{off: rw + soTData + 16, typ: elf.R_AARCH64(elf.R_386_TLS_DTPOFF32), sym: 4, add: 4},
+	}}.build(), "t_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := d.m.sections[1].data
+	if r := find(d.m, rw+soTData+8); r.add != 0 || d.m.symbols[r.sym].name != "puts" || binary.LittleEndian.Uint32(blob[rw+soTData+8:]) != 0 {
+		t.Fatalf("lazy JUMP_SLOT address kept: %+v", r)
+	}
+	if binary.LittleEndian.Uint32(blob[rw+soTData+12:]) != 0 {
+		t.Fatal("module word not cleared")
+	}
+	if r := find(d.m, rw+soTData+16); r.typ != relocImageTLSOffset || r.add != 12 {
+		t.Fatalf("DTPOFF32 became %+v", r)
+	}
+	if r := find(d.m, rw+soDesc); r.typ != relocImageTLSDescriptor || r.add != 12 || binary.LittleEndian.Uint32(blob[rw+soDesc+4:]) != 0 {
+		t.Fatalf("descriptor became %+v", r)
+	}
+	if d.info.CheckOffset != rw+0x200 || d.info.Relocations["R_386_TLS_DESC"] != 1 || d.info.Relocations["R_386_JMP_SLOT"] != 1 {
+		t.Fatalf("plan %+v", d.info)
+	}
+
+	// RELR words are 4 bytes, and a bitmap covers the next 31 words.
+	d, err = delink(soFixture{machine: elf.EM_386, relr: []uint64{rw + soTData + 8, 1 | 1<<1 | 1<<3, 1 | 1<<31},
+		inPlace: map[uint64]uint64{rw + soTData + 8: soText, rw + soTData + 12: soText + 4, rw + soTData + 20: rw + soObj}}.build(), "t_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for off, add := range map[uint64]int64{rw + soTData + 8: soText, rw + soTData + 12: soText + 4, rw + soTData + 20: int64(rw + soObj), rw + soTData + 12 + 31*4 + 30*4: 0} {
+		if r := find(d.m, off); r.sym != 1 || r.add != add || r.typ != elf.R_AARCH64(elf.R_386_32) {
+			t.Fatalf("RELR slot %#x became %+v", off, r)
+		}
+	}
+	if d.info.Relocations["RELR"] != 4 {
+		t.Fatalf("RELR count %v", d.info.Relocations)
+	}
+}
+
+func TestDelinkI386Rejects(t *testing.T) {
+	extra := func(t elf.R_386, sym uint32) []dynReloc {
+		return []dynReloc{{off: 0x20000 + soTData + 8, typ: elf.R_AARCH64(t), sym: sym}}
+	}
+	for name, tc := range map[string]struct {
+		o    soFixture
+		want string
+	}{
+		"text relocation": {soFixture{textrel: true}, "text relocations are unsupported"},
+		"tpoff":           {soFixture{extra: extra(elf.R_386_TLS_TPOFF, 4)}, "initial-exec TLS"},
+		"tpoff32":         {soFixture{extra: extra(elf.R_386_TLS_TPOFF32, 4)}, "initial-exec TLS"},
+		"ifunc":           {soFixture{extra: extra(elf.R_386_IRELATIVE, 0)}, "indirect functions"},
+		"copy":            {soFixture{extra: extra(elf.R_386_COPY, 3)}, "copy relocations"},
+		"pc32":            {soFixture{extra: extra(elf.R_386_PC32, 1)}, "unsupported dynamic relocation R_386_PC32"},
+		"sun dialect":     {soFixture{imported: "__tls_get_addr"}, "Sun-dialect"},
+		"rela":            {soFixture{foreign: true}, "DT_RELA, which is unsupported"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tc.o.machine = elf.EM_386
+			if _, err := delink(tc.o.build(), "t_"); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	if _, err := delink(soFixture{machine: elf.EM_X86_64, foreign: true}.build(), "t_"); err == nil || !strings.Contains(err.Error(), "DT_REL, which is unsupported") {
+		t.Fatalf("amd64 DT_REL: %v", err)
+	}
+}
+
+// An i386 image's descriptor gets Bao's thunk and a 4-byte template offset,
+// a GD pair's offset word is filled, and its GOT import becomes a fixup.
+func TestSharedObjectI386Lowering(t *testing.T) {
+	rw := uint64(0x20000)
+	d, err := delink(soFixture{machine: elf.EM_386, extra: []dynReloc{
+		{off: rw + soTData + 8, typ: elf.R_AARCH64(elf.R_386_TLS_DTPMOD32), sym: 4},
+		{off: rw + soTData + 12, typ: elf.R_AARCH64(elf.R_386_TLS_DTPOFF32), sym: 4, add: 2},
+	}}.build(), "test_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := d.m
+	p := &Plan{Namespace: "test_", SharedObject: d.info}
+	if err := p.lowerTLSForMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	blob := &m.sections[1]
+	le := binary.LittleEndian
+	if p.TLSDescriptors != 2 || len(p.TLSDescriptorSymbols) != 1 || le.Uint32(blob.data[rw+soDesc+4:]) != 8 || le.Uint32(blob.data[rw+soTData+12:]) != 10 || le.Uint32(blob.data[rw+soTData+8:]) != 0 {
+		t.Fatalf("descriptors %d %v, offsets % x", p.TLSDescriptors, p.TLSDescriptorSymbols, blob.data[rw+soTData+8:rw+soTData+16])
+	}
+	if err := p.bind([]*image{m, thunkHelper()}, map[string]string{"puts": "libc.so.6"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Fixups) != 1 || p.Fixups[0] != (Fixup{Location: "test_so_base", Offset: rw + soGOT, Import: "test_import_0"}) {
+		t.Fatalf("fixups %+v", p.Fixups)
+	}
+	thunk := false
+	for _, r := range blob.relocs {
+		if r.off == rw+soDesc {
+			thunk = m.symbols[r.sym].name == "test_tls_thunk" && r.typ == elf.R_AARCH64(elf.R_386_32)
+		}
+	}
+	if !thunk {
+		t.Fatal("descriptor does not call Bao's thunk")
 	}
 }

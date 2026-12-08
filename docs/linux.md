@@ -1,7 +1,7 @@
 # Linux targets
 
 Reference for producing packages for linux/arm64, linux/amd64, linux/loong64,
-linux/ppc64le and, in progress, linux/386. [Platform support](../README.md#platform-support) lists
+linux/ppc64le and linux/386. [Platform support](../README.md#platform-support) lists
 where each target has run.
 
 ## Building
@@ -62,14 +62,13 @@ CI results. See the [cross-image recipe](../testdata/toolchains/README.md) and
 
 ### 386
 
-linux/386 (i686, glibc) is being added in stages and is not yet a supported
-profile. Today `build -target linux/386 -sysroot /usr/i686-linux-gnu` accepts
-PIC ELF32 objects and archives, including C++ that throws and catches
-exceptions, with these limits:
+linux/386 (i686, glibc) is an experimental profile that has run only under
+QEMU. `build -target linux/386 -sysroot /usr/i686-linux-gnu` accepts PIC ELF32
+objects and archives, including C++ that throws and catches exceptions, and
+linked ELF32 [shared objects](#shared-objects), with these limits:
 
 - Native thread-local storage is accepted as described in
   [386 TLS](#386-tls), including [static TLS](#static-tls).
-  [Shared-object input](#shared-objects) is rejected.
 - Typed bindings use the cdecl adapters described below. PureGo runtime
   registration also works.
 - Code must be PIC (`-fPIC`): an absolute reference to an import from code is
@@ -401,8 +400,8 @@ place.
 The largest supported page size is the smallest distance between a writable
 segment and executable code, at most 64 KiB, so that no page is both. GNU ld's
 default maximum page size is 64 KiB on AArch64, LoongArch and PowerPC64, which
-allows every page size those kernels use, and 4 KiB on x86-64, where the
-fixture allowed 8 KiB pages. The generated package panics on a kernel with
+allows every page size those kernels use, and 4 KiB on x86-64 and i386, where
+the fixture allowed 8 KiB pages. The generated package panics on a kernel with
 larger pages.
 
 Thread-local storage uses Bao's per-thread template:
@@ -413,6 +412,14 @@ Thread-local storage uses Bao's per-thread template:
 | amd64 | `__tls_get_addr` (the default) or GNU2 descriptors (`-mtls-dialect=gnu2`) |
 | loong64 | `__tls_get_addr`, the default; `-mtls-dialect=desc` is rejected |
 | ppc64le | `__tls_get_addr`; link with `-Wl,--no-tls-get-addr-optimize`, since `__tls_get_addr_opt` is rejected |
+| 386 | `___tls_get_addr` (the default) or GNU2 descriptors (`-mtls-dialect=gnu2`); an import of the Sun-dialect `__tls_get_addr` is rejected |
+
+An i386 library's dynamic relocations are REL (`DT_REL`, `DT_JMPREL` and
+packed `DT_RELR`), as glibc's i386 ld.so requires; each addend is read from the
+slot as ld.so reads it. `GLOB_DAT`, `JUMP_SLOT` (whose slot holds a lazy PLT
+address) and `TLS_DTPMOD32` ignore the slot, and a TLS descriptor's addend is
+its second word. A `DT_RELA` table is rejected on i386, as `DT_REL` is on the
+64-bit targets.
 
 Initial-exec TLS, text relocations, IFUNCs and copy relocations are rejected,
 as are PIEs and files without section headers. On ppc64le the image's

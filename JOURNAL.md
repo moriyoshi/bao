@@ -8575,3 +8575,103 @@ Verification (aarch64 host, `bao-ci-cross` from stage 5, glibc 2.41, QEMU
 Not measured: the exact size limit of i386's default spare static TLS.
 
 Scratch: `.work/w386-s6/`.
+
+## 2026-12-09: linux/386 stage 7: shared-object input
+
+Problem: the last stage of the linux/386 plan. `toolchain.Detect` refused
+i386 shared objects ("shared-object input is not yet supported on
+linux/386"), and `delink` accepted only ELF64 with RELA tables and 8-byte
+slots.
+
+Change:
+- `linuxelf/sharedobject.go`:
+  - `delink` accepts ELF32 for EM_386 and ELF64 otherwise. It reads e_flags
+    at the class's offset and uses the word size for slots, slot alignment,
+    TLS module words, TLS initializer pointers, `.init_array` and
+    `.fini_array` entries and the base-check offset.
+  - Each machine has one relocation format: `DT_REL` (entry size 8) on
+    i386, `DT_RELA` on the others. The other format's tag is rejected, and
+    `DT_PLTREL` must match. `DT_RELR` uses word-sized entries, and an ELF32
+    bitmap covers 31 words.
+  - `implicitAddend` reads REL addends as glibc's i386 ld.so does.
+    `GLOB_DAT`, `JUMP_SLOT` (whose slot holds a lazy PLT address) and
+    `TLS_DTPMOD32` ignore the slot, and `TLS_DESC` reads its second word.
+    The read happens after the slot is checked to be in a writable segment.
+  - `soArches[EM_386]`: RELATIVE, 32, GLOB_DAT, JUMP_SLOT, DTPMOD32 and
+    DTPOFF32 (resolver), TLS_DESC (thunk), TPOFF and TPOFF32 (initial-exec,
+    rejected), IRELATIVE and COPY (rejected).
+  - An import of the Sun-dialect `__tls_get_addr` is rejected. Only
+    `___tls_get_addr` is redirected to Bao's regparm(1) resolver on i386,
+    so the Sun form would reach glibc with a zeroed module ID.
+  - DT_INIT and array targets need no 4-byte alignment on i386; the check
+    is unchanged on the other machines.
+- `toolchain/target.go`: Detect maps an ELF32 EM_386 ET_DYN to linux/386
+  and refuses an ELF64 one.
+- No change was needed downstream. `bindI386` already treated the image's
+  `R_386_32` against imports as base-relative fixups (stage 2), and
+  `lowerImageTLS` writes word-sized offsets (stage 1).
+- Tests:
+  - The synthetic shared-object builder now writes ELF32/REL, putting
+    addends in slots.
+  - `TestDelinkSharedObject` runs for EM_386.
+  - New: `TestDelinkI386ImplicitAddends` (lazy JUMP_SLOT, GD pair,
+    descriptor argument word, RELR with a 31-bit bitmap stride),
+    `TestDelinkI386Rejects`, `TestSharedObjectI386Lowering`, and an
+    i386 shared-object case in `TestDetectI386ELF32`.
+  - Mutation check: a 63-bit RELR stride and honouring the JUMP_SLOT slot
+    each fail `TestDelinkI386ImplicitAddends`.
+- README and docs/linux.md: linux/386 is listed as Experimental, with shared
+  objects. The shared-object section has the i386 TLS row, the REL addend
+  rules and the i386 page-size default.
+
+Verification (aarch64 host, `bao-ci-cross` from stage 5: Debian GCC 14.2.0,
+GNU ld 2.44, glibc 2.41, QEMU 10.0.13. Bao was built with Go 1.27.4 for
+linux/arm64; consumers were built with Go 1.26.11, CGO_ENABLED=0 GOARCH=386.
+Emulated execution only.)
+- Fixture: the so-cross library (lib.c, cxx.cc), glue.c and control.c from
+  the 2026-11-14 entry, built `-O2 -fPIC -pthread`. The driver is
+  `.work/w386-s7/run.sh .work/w386-s7/bao .work/w386-s7/final <variants>`,
+  translating with `-linux-shared-object libfix.so -symbol glue_call
+  -symbol lib_threads`.
+- Seven variants:
+  - `gd` (`-z relro -z now`): 2 DTPMOD32 and 2 DTPOFF32.
+  - `gnu2`: 2 TLS_DESC, which GNU ld puts in `DT_JMPREL`.
+  - `gd-lazy` and `gnu2-lazy`: `-z lazy`.
+  - `gd-relr`: `-z pack-relative-relocs`, giving a 12-byte RELR table in
+    place of the 8 RELATIVE.
+  - `gd-static` and `gnu2-static`: Bao's `-linux-static-tls`.
+- Results: every variant printed the native control's `ops=35
+  format=hello/7/5 env=1 threads=85 throw=24 glue=22 ctor=42`, then
+  `fini=99 exports=7`. That held on 3 runs each at GOMAXPROCS 1 and 4,
+  under QEMU's default and `max` CPU models: 84 of 84 runs.
+  - The consumer also printed `TLSStatic()`: true for the two `-static`
+    variants and false for the rest.
+  - The library was 81948 to 82020 bytes as one image, with pages up to
+    8 KiB.
+- The whole-input form (`bao build -target linux/386 ... libfix.so`, with
+  the consumer reaching everything through `SharedObjectExport`) passed at
+  GOMAXPROCS 1 and 4 for the gd and gnu2 libraries (`.work/w386-s7/whole.sh`).
+- Negative controls:
+  - A library built `-fno-pic` has `DT_TEXTREL` and `DF_STATIC_TLS`; the
+    producer rejects it ("shared object uses DT_TEXTREL").
+  - A Bao that takes JUMP_SLOT addends from the slot built a consumer
+    that hit SIGSEGV inside its first call into the library, on all 12
+    `gd` runs (`.work/w386-s7/bao-slotaddend`).
+- Byte identity (`.work/w386-s7/ident.sh`): the existing amd64 GD and GNU2,
+  loong64 and ppc64le `libfix.so` files, with glue and whole, and the arm64
+  `.work/so-e2e/libfix.so` whole, all translate to the same files as Bao at
+  37a6648. The only differences are `bao-build.json`'s `+dirty` version
+  suffix and its temporary directory names.
+- `go vet ./...` and `GOARCH=386 go vet` of linuxelf, toolchain and
+  internal/cli are clean, and `go test ./...` passes.
+
+Not run:
+- Native i386 hardware.
+- Real i386 libraries other than the fixture.
+- An lld-linked i386 library.
+- The Sun dialect end to end; GCC does not emit it, so only the unit test
+  covers its rejection.
+- CI has no shared-object end-to-end leg on any Linux target; the e2e
+  scripts are local.
+
+Scratch: `.work/w386-s7/`.

@@ -81,13 +81,13 @@ func Detect(path string) (target Target, archive bool, err error) {
 		// archive members.
 		if f, err := elf.NewFile(bytes.NewReader(b)); err == nil && f.Type == elf.ET_DYN {
 			f.Close()
-			name := map[elf.Machine]string{elf.EM_AARCH64: "linux/arm64", elf.EM_X86_64: "linux/amd64", elf.EM_LOONGARCH: "linux/loong64", elf.EM_PPC64: "linux/ppc64le"}[f.Machine]
+			name := map[elf.Machine]string{elf.EM_AARCH64: "linux/arm64", elf.EM_X86_64: "linux/amd64", elf.EM_LOONGARCH: "linux/loong64", elf.EM_PPC64: "linux/ppc64le", elf.EM_386: "linux/386"}[f.Machine]
+			class := elf.ELFCLASS64
 			if f.Machine == elf.EM_386 {
-				f.Close()
-				return target, false, fmt.Errorf("shared-object input is not yet supported on linux/386")
+				class = elf.ELFCLASS32
 			}
-			if f.Class != elf.ELFCLASS64 || f.Data != elf.ELFDATA2LSB || name == "" {
-				return target, false, fmt.Errorf("shared-object input requires a little-endian ELF64 Linux target, got %s/%s", f.Class, f.Machine)
+			if f.Class != class || f.Data != elf.ELFDATA2LSB || name == "" {
+				return target, false, fmt.Errorf("shared-object input requires a little-endian Linux target (ELF32 for i386, ELF64 otherwise), got %s/%s", f.Class, f.Machine)
 			}
 			target, err = ParseTarget(name)
 			return target, false, err
