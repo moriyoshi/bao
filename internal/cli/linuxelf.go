@@ -446,7 +446,7 @@ func cIdentifier(s string) bool {
 const staticTLSUsage = "place native TLS in glibc's static TLS at startup, through a module dlopened from a memfd, so each access costs one load; falls back to Bao's per-thread blocks when glibc has too little static TLS left"
 
 // memfd_create, which Go's syscall package does not number on every target.
-var memfdCreate = map[string]int{"arm64": 279, "loong64": 279, "amd64": 319, "ppc64le": 360}
+var memfdCreate = map[string]int{"arm64": 279, "loong64": 279, "amd64": 319, "ppc64le": 360, "386": 356}
 
 // staticTLSSource emits useStaticTLS, which loads p.StaticTLS's module with
 // the image's fixed-up template appended and hands its offset to the runtime.
@@ -507,13 +507,13 @@ func useStaticTLS() bool {
     var staticReadPointer func(uintptr) uintptr
     purego.RegisterFunc(&staticReadPointer, address_runtime_read_pointer())
     base := staticReadPointer(*linkMap) // l_addr
-    if staticReadPointer(*linkMap+16) != base+%d { return false } // l_ld: not this module
+    if staticReadPointer(*linkMap+%d) != base+%d { return false } // l_ld: not this module
     offset := staticReadPointer(base + %d) // the relocated word
     var staticUse func(uintptr, uintptr, uintptr) int32
     purego.RegisterFunc(&staticUse, address_tls_use_static())
     return staticUse(offset, %s, %d) == 0
 }
-`, string(p.StaticTLS.Prefix), p.TLSTemplateSize, nr, p.StaticTLS.Dynamic, p.StaticTLS.OffsetWord, descriptors, len(p.TLSDescriptorSymbols))
+`, string(p.StaticTLS.Prefix), p.TLSTemplateSize, nr, 2*linuxelf.PointerSize(p.Arch), p.StaticTLS.Dynamic, p.StaticTLS.OffsetWord, descriptors, len(p.TLSDescriptorSymbols))
 	return nil
 }
 

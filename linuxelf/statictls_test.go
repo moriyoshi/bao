@@ -25,14 +25,29 @@ func TestStaticTLSStub(t *testing.T) {
 		if f.Type != elf.ET_DYN || f.Machine != want.machine {
 			t.Fatalf("%s: type %s machine %s", arch, f.Type, f.Machine)
 		}
+		// i386 is ELF32, with 4-byte dynamic words and an 8-byte REL entry.
+		elf32 := want.machine == elf.EM_386
+		if elf32 != (f.Class == elf.ELFCLASS32) {
+			t.Fatalf("%s: class %s", arch, f.Class)
+		}
+		word := 8
+		if elf32 {
+			word = 4
+		}
+		get := func(b []byte) uint64 {
+			if elf32 {
+				return uint64(binary.LittleEndian.Uint32(b))
+			}
+			return binary.LittleEndian.Uint64(b)
+		}
 		var tls, stack *elf.Prog
 		dyn := map[elf.DynTag]uint64{}
 		for _, p := range f.Progs {
 			switch p.Type {
 			case elf.PT_DYNAMIC:
 				// The stub has no section headers, which debug/elf's DynValue needs.
-				for d := image[p.Off : p.Off+p.Filesz]; len(d) >= 16; d = d[16:] {
-					dyn[elf.DynTag(binary.LittleEndian.Uint64(d))] = binary.LittleEndian.Uint64(d[8:])
+				for d := image[p.Off : p.Off+p.Filesz]; len(d) >= 2*word; d = d[2*word:] {
+					dyn[elf.DynTag(get(d))] = get(d[word:])
 				}
 			case elf.PT_TLS:
 				tls = p
@@ -54,6 +69,17 @@ func TestStaticTLSStub(t *testing.T) {
 			if p.Type == elf.PT_DYNAMIC && p.Vaddr != m.Dynamic {
 				t.Fatalf("%s: dynamic table at %#x, recorded %#x", arch, p.Vaddr, m.Dynamic)
 			}
+		}
+		if elf32 {
+			// REL: offset, then info with symbol 0; the addend is the word itself.
+			r := image[dyn[elf.DT_REL]:]
+			if dyn[elf.DT_FLAGS] != uint64(elf.DF_STATIC_TLS) || dyn[elf.DT_RELSZ] != 8 || dyn[elf.DT_RELENT] != 8 || dyn[elf.DT_RELA] != 0 || dyn[elf.DT_SYMTAB] == 0 || dyn[elf.DT_SYMENT] != 16 {
+				t.Fatalf("%s: dynamic table %v", arch, dyn)
+			}
+			if binary.LittleEndian.Uint32(r) != uint32(m.OffsetWord) || binary.LittleEndian.Uint32(r[4:]) != want.tprel || binary.LittleEndian.Uint32(image[m.OffsetWord:]) != 0 {
+				t.Fatalf("%s: relocation % x", arch, r[:8])
+			}
+			continue
 		}
 		if dyn[elf.DT_FLAGS] != uint64(elf.DF_STATIC_TLS) || dyn[elf.DT_RELASZ] != 24 || dyn[elf.DT_SYMTAB] == 0 {
 			t.Fatalf("%s: dynamic table %v", arch, dyn)

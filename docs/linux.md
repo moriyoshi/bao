@@ -68,8 +68,8 @@ PIC ELF32 objects and archives, including C++ that throws and catches
 exceptions, with these limits:
 
 - Native thread-local storage is accepted as described in
-  [386 TLS](#386-tls). [Shared-object input](#shared-objects) and
-  `-linux-static-tls` are rejected.
+  [386 TLS](#386-tls), including [static TLS](#static-tls).
+  [Shared-object input](#shared-objects) is rejected.
 - Typed bindings use the cdecl adapters described below. PureGo runtime
   registration also works.
 - Code must be PIC (`-fPIC`): an absolute reference to an import from code is
@@ -254,6 +254,13 @@ lookup runs. Initial and local exec TLS, and the Sun dialect (`__tls_get_addr`
 with its argument on the stack, `R_386_TLS_GD_32` and similar), are rejected.
 This has run only under QEMU, with SSE-only (`qemu32`) and AVX2 (`max`) CPU
 models; AVX-512 preservation is unverified.
+
+With `-linux-static-tls`, the module is ELF32 and its one relocation is
+`R_386_TLS_TPOFF` in a REL table, because i386 glibc applies only REL dynamic
+relocations. The relocated word is the block's negative offset from `%gs:0`.
+Descriptors then resolve through `movl 4(%eax), %eax`, and `___tls_get_addr`
+calls add the offset to the thread pointer. A 48 KiB template exceeds glibc
+2.41's default spare static TLS on i386 and falls back to per-thread blocks.
 
 ### TLS lookup
 
