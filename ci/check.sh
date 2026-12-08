@@ -101,7 +101,7 @@ case "$suite" in
     bazel_cmd run --lockfile_mode=error //:verify -- -suite linux -evidence ".work/ci-evidence/$suite/runtime-arm64"
     bazel_cmd run --lockfile_mode=error //:verify -- -suite bindings -target linux/arm64 -evidence ".work/ci-evidence/$suite/bindings-arm64"
     docker build --platform linux/arm64 -f testdata/toolchains/linux-cross.Dockerfile -t bao-ci-cross .
-    for arch in loong64 ppc64le; do
+    for arch in loong64 ppc64le 386; do
       bazel_cmd run --lockfile_mode=error //:verify -- -suite linux-cross -target "linux/$arch" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/runtime-$arch"
       bazel_cmd run --lockfile_mode=error //:verify -- -suite bindings -target "linux/$arch" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/bindings-$arch"
       # Both Rust runtime/binding gates above must pass in this same image
@@ -110,10 +110,10 @@ case "$suite" in
         bazel_cmd run --lockfile_mode=error //:verify -- -suite cpp -target "linux/$arch" -cxx "$cxx" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/cpp-$arch-$cxx"
       done
     done
-    # The extended ARM-host image runs ARM64 natively and the other three
+    # The extended ARM-host image runs ARM64 natively and the other four
     # targets with explicit QEMU. Each static suite gates C++ on fresh Rust
     # runtime checks, then audits both binding modes for shared-runtime fallback.
-    for static_arch in arm64 amd64 loong64 ppc64le; do
+    for static_arch in arm64 amd64 loong64 ppc64le 386; do
       bazel_cmd run --lockfile_mode=error //:verify -- -suite static -target "linux/$static_arch" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/static-$static_arch"
     done
     ;;

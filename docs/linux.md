@@ -96,11 +96,20 @@ adds purego v0.11.3's 386 fakecgo assembly, where linux/386 is a Tier 2
 platform. The `_cgo_init` and syscall hook slots are 8-byte DUPOK symbols
 there, twice the 4-byte runtime and `runtime/cgo` definitions.
 
-The checked environment is GCC 14.2.0, glibc 2.41 and binutils 2.44 cross
-tools on an arm64 host, with `GOARCH=386` consumers run under QEMU 10.0.13.
-These are `CGO_ENABLED=0` consumers, and, with typed bindings, cgo-enabled
-consumers both without and with the application's own cgo dependency, linked
-with `-linkmode=internal`.
+The [cross image](../testdata/toolchains/README.md) carries the i686 tools:
+GCC 14.2.0, Clang 19.1.7 with libstdc++, glibc 2.41, binutils 2.44 and Rust
+1.99.1 `i686-unknown-linux-gnu`. Its linux/386 legs are the same ones the
+loong64 and ppc64le profiles run, all under QEMU 10.0.13 on an arm64 host:
+
+- the Rust std runtime example (`linux-cross`), including the negative control
+  without FDE registration;
+- typed bindings for C and Rust (`bindings`);
+- the GCC and Clang C++ lifecycle suites (`cpp`);
+- static language runtimes (`static`).
+
+The application builds on top of these are checked too: `CGO_ENABLED=0`
+consumers, and, with typed bindings, cgo-enabled consumers both without and
+with the application's own cgo dependency, linked with `-linkmode=internal`.
 
 ## Imports and symbol versions
 

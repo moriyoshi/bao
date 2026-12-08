@@ -22,6 +22,8 @@ func (h *harness) linuxStatic() {
 		triple, rustTarget, qemu = "loongarch64-linux-gnu", "loongarch64-unknown-linux-gnu", "qemu-loongarch64"
 	case "ppc64le":
 		triple, rustTarget, qemu = "powerpc64le-linux-gnu", "powerpc64le-unknown-linux-gnu", "qemu-ppc64le"
+	case "386":
+		triple, rustTarget, qemu = "i686-linux-gnu", "i686-unknown-linux-gnu", "qemu-i386"
 	default:
 		check(false, "unsupported Linux static target %s", h.target)
 	}
@@ -228,7 +230,7 @@ func staticELFAudit(path string, fullyStatic bool) map[string]any {
 			check(!strings.Contains(library, runtime), "static language runtime silently fell back to %s in %s", library, path)
 		}
 		switch library {
-		case "libc.so.6", "libpthread.so.0", "libdl.so.2", "libm.so.6", "librt.so.1", "libutil.so.1", "ld64.so.2", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-linux-loongarch-lp64d.so.1":
+		case "libc.so.6", "libpthread.so.0", "libdl.so.2", "libm.so.6", "librt.so.1", "libutil.so.1", "ld64.so.2", "ld-linux-x86-64.so.2", "ld-linux-aarch64.so.1", "ld-linux-loongarch-lp64d.so.1", "ld-linux.so.2":
 		default:
 			check(false, "unrecognized OS dependency %s in static-runtime fixture %s", library, path)
 		}

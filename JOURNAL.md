@@ -8455,3 +8455,61 @@ Limitations:
 - Only emulated execution ran.
 
 Scratch: `.work/w386-s4/`.
+
+## 2026-12-08: linux/386 stage 5: cross image, verify suites and CI
+
+Problem: linux/386 was checked only with scratch fixtures and a local
+`bao-cross-386:scratch` image. CI and `bao-verify` knew nothing of the
+target.
+
+Change:
+- `testdata/toolchains/linux-cross.Dockerfile`: two final layers install
+  the i686 cross tools from the same Debian snapshot (20261108T000000Z):
+  - `gcc-i686-linux-gnu=4:14.2.0-1`, `gcc-14-i686-linux-gnu=14.2.0-19cross1`
+    and the matching g++ packages;
+  - `binutils-i686-linux-gnu=2.44-3`;
+  - `libc6-dev-i386-cross=2.41-11cross1`;
+  - Rust's `i686-unknown-linux-gnu` target.
+
+  The layers come after the existing ones, so the earlier layers keep their
+  cache.
+- `cmd/bao-verify`:
+  - linux/386 added to `linux-cross`, `bindings` (C and Rust), `cpp` (g++
+    and clang++, including the missing-weak check) and `static`.
+  - The `linux-cross` summary no longer assumes a `local_pointer_fixups`
+    list. The manifest omits it when empty, as on 386, which made the
+    first run panic after every check had passed.
+  - The static audit accepts `ld-linux.so.2`, which i386 images need for
+    glibc's `___tls_get_addr`, as amd64 images need
+    `ld-linux-x86-64.so.2`.
+- `verify/build.go` pins `GO386=sse2` for verified 386 builds.
+- `ci/check.sh linux-arm64`: 386 added to the cross loop (linux-cross,
+  bindings, cpp g++/clang++) and to the static loop.
+- Not changed: `verify/bazel.go`'s verified-build allowlist, because Bazel
+  is not installed here to check it. `cmd/bao-release`'s targets, because
+  they are the hosts the Bao CLI is released for, not translation targets.
+- Docs: `testdata/toolchains/README.md`, the docs/linux.md "386" checked
+  environment, and the README row, which now lists Rust staticlibs.
+
+Verification (aarch64 Linux host; image `bao-ci-cross` built locally from
+the edited Dockerfile, sha256:9850ce93...f904; Go 1.27.4 for Bao, 1.26.11
+for consumers; emulated execution only):
+- Driver: `.work/w386-s5/ci386.sh`, the linux/386 legs of
+  `ci/check.sh linux-arm64` without Bazel. It ran `bao-verify -bao -go`;
+  evidence is under `.work/w386-s5/ci-evidence/`.
+  - `linux-cross` (Rust std runtime): PASS. Caught panic, 2 RAII drops, 8
+    threads, 9 TLS drops, live=0 freed=9 at GOMAXPROCS 1 and 4. Without FDE
+    registration it aborts with "failed to initiate panic". The image has 8
+    TLS descriptors and 188 imports.
+  - `bindings`: PASS. C scalars with `CGO_ENABLED=0` and `=1`, and typed
+    Rust std with native debug stripped.
+  - `cpp -cxx g++` and `cpp -cxx clang++`: PASS.
+  - `static`: PASS after the `ld-linux.so.2` fix. The first run failed only
+    that audit.
+- Regression: `linux-cross` for loong64 on the new image passed.
+- `go vet ./...` and `GOARCH=386 go vet ./...` are clean, and
+  `go test -count=1 ./...` passes.
+
+Not run: the edited `ci/check.sh` itself (it needs Bazel) and hosted CI.
+
+Scratch: `.work/w386-s5/`.

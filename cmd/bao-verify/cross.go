@@ -12,11 +12,14 @@ import (
 // linuxCross exercises actual guest execution, separately from the native
 // arm64 suite. QEMU results are explicitly labeled as emulated hardware.
 func (h *harness) linuxCross() {
-	check(h.target == "linux/loong64" || h.target == "linux/ppc64le", "linux-cross requires -target linux/loong64 or linux/ppc64le")
+	check(h.target == "linux/loong64" || h.target == "linux/ppc64le" || h.target == "linux/386", "linux-cross requires -target linux/loong64, linux/ppc64le or linux/386")
 	arch := strings.TrimPrefix(h.target, "linux/")
 	triple, rust, qemu := "loongarch64-linux-gnu", "loongarch64-unknown-linux-gnu", "qemu-loongarch64"
 	if arch == "ppc64le" {
 		triple, rust, qemu = "powerpc64le-linux-gnu", "powerpc64le-unknown-linux-gnu", "qemu-ppc64le"
+	}
+	if arch == "386" {
+		triple, rust, qemu = "i686-linux-gnu", "i686-unknown-linux-gnu", "qemu-i386"
 	}
 	imageID := strings.TrimSpace(string(h.run("cross-image.log", h.root, nil, "docker", "image", "inspect", h.image, "--format", "{{.Id}} {{.Architecture}}")))
 	h.linuxProducer("cross-bao-build.log")
@@ -110,7 +113,9 @@ func main() {
 		h.results["ppc_tls_abi"] = "PASS: all64 full128bitVSX patterns; local/globalentryR2cookie; simulatedC-conformingVSR0clobber survives; removingVSR0restore stilllinksandfailsprobe"
 	}
 	manifest := readJSON(filepath.Join(app, "native/bao-manifest.json"))
-	h.results["linux_cross"] = map[string]any{"status": "PASS", "target": h.target, "rust_target": rust, "image": h.image, "image_id": imageID, "execution": "QEMU user-mode guest execution in read-only/no-network Linux container; GOMAXPROCS=1/4; physical target hardware not verified", "producer": "bao build from independent Rust std archive with target GNU ld", "runtime": "panic caught, 2 RAII drops, 8 threads, 9 TLS drops; late pthread cleanup retains original TLS state/address; live=0 freed=9", "tls_descriptors": manifest["tls_descriptors"], "local_pointer_fixups": len(manifest["local_pointer_fixups"].([]any)), "alignments_checked": len(alignment), "native_unwind_negative": "PASS: same native bytes link but panic aborts without FDE registration", "source_sha256": digest(filepath.Join(h.root, "examples/linux_runtime/src/lib.rs")), "executable_sha256": digest(exe), "boundaries": "documented single-image glibc profile; native target hardware, other TLS access models, arbitrary DSO lifecycle, static musl and cross-image destructor interleaving unverified"}
+	// Absent (omitted as empty) where no local pointer needs an init-time fixup, as on 386.
+	fixups, _ := manifest["local_pointer_fixups"].([]any)
+	h.results["linux_cross"] = map[string]any{"status": "PASS", "target": h.target, "rust_target": rust, "image": h.image, "image_id": imageID, "execution": "QEMU user-mode guest execution in read-only/no-network Linux container; GOMAXPROCS=1/4; physical target hardware not verified", "producer": "bao build from independent Rust std archive with target GNU ld", "runtime": "panic caught, 2 RAII drops, 8 threads, 9 TLS drops; late pthread cleanup retains original TLS state/address; live=0 freed=9", "tls_descriptors": manifest["tls_descriptors"], "local_pointer_fixups": len(fixups), "alignments_checked": len(alignment), "native_unwind_negative": "PASS: same native bytes link but panic aborts without FDE registration", "source_sha256": digest(filepath.Join(h.root, "examples/linux_runtime/src/lib.rs")), "executable_sha256": digest(exe), "boundaries": "documented single-image glibc profile; native target hardware, other TLS access models, arbitrary DSO lifecycle, static musl and cross-image destructor interleaving unverified"}
 	fmt.Println("PASS", h.target, "under QEMU")
 }
 

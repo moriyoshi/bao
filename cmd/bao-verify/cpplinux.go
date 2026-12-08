@@ -17,6 +17,8 @@ func cppLinuxTriple(arch string) string {
 		return "loongarch64-linux-gnu"
 	case "ppc64le":
 		return "powerpc64le-linux-gnu"
+	case "386":
+		return "i686-linux-gnu"
 	}
 	return ""
 }
@@ -39,12 +41,15 @@ func cppLinuxQEMU(arch string) string {
 	if arch == "loong64" {
 		return "qemu-loongarch64"
 	}
+	if arch == "386" {
+		return "qemu-i386"
+	}
 	return "qemu-ppc64le"
 }
 
 func (h *harness) cppLinux() {
 	arch := strings.TrimPrefix(h.target, "linux/")
-	check(arch == "arm64" || arch == "amd64" || arch == "loong64" || arch == "ppc64le", "unsupported Linux C++ target %s", h.target)
+	check(arch == "arm64" || arch == "amd64" || arch == "loong64" || arch == "ppc64le" || arch == "386", "unsupported Linux C++ target %s", h.target)
 	check(h.cxx == "g++" || h.cxx == "clang++", "Linux C++ compiler must be g++ or clang++")
 	triple := cppLinuxTriple(arch)
 	producerArch := strings.TrimPrefix(cppLinuxPlatform(arch), "linux/")
@@ -223,10 +228,11 @@ func (h *harness) cppLinuxCommons(arch, compiler, compilerFlags, archiveTool str
 
 // cppLinuxMissingWeak checks NULL tests of weak symbols that no library
 // defines, in the forms zstd's optional trace hooks use: on amd64 GCC emits
-// `cmpq $0, sym@GOTPCREL(%rip)`, whose -5 bias was refused. Only amd64 and
-// arm64 are checked; the cross-ISA targets keep their own weak profiles.
+// `cmpq $0, sym@GOTPCREL(%rip)`, whose -5 bias was refused; on 386 the same
+// test reads a GOT entry. amd64, arm64 and 386 are checked; loong64 and
+// ppc64le keep their own weak profiles.
 func (h *harness) cppLinuxMissingWeak(arch, compiler, compilerFlags, archiveTool string, container func(bool, ...string) []string) {
-	if arch != "amd64" && arch != "arm64" {
+	if arch != "amd64" && arch != "arm64" && arch != "386" {
 		return
 	}
 	flags := strings.Replace(compilerFlags, "-std=c++20", "-std=gnu11 -x c", 1)
