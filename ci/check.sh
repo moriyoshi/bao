@@ -65,6 +65,9 @@ case "$suite" in
     bazel_cmd run --lockfile_mode=error //:bao -- version -json | jq -e '.built_with == .verified_go_linker'
     CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off GOENV=off GOPROXY=off GOSUMDB=off GOCACHE="$PWD/.work/go-build" \
       bazel_cmd run --lockfile_mode=error @rules_go//go -- vet ./...
+    # Consumers such as nyancc import Bao on GOARCH=386: keep a 32-bit int build clean.
+    CGO_ENABLED=0 GOARCH=386 GOTOOLCHAIN=local GOWORK=off GOENV=off GOPROXY=off GOSUMDB=off GOCACHE="$PWD/.work/go-build" \
+      bazel_cmd run --lockfile_mode=error @rules_go//go -- vet ./...
     ;;
   darwin-arm64|darwin-amd64)
     arch=${suite#darwin-}

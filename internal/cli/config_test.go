@@ -142,26 +142,29 @@ func TestConfigPlatformLinkInputsFollowCommonOnes(t *testing.T) {
 }
 
 func TestConfigBindingForms(t *testing.T) {
-	o, _, _, err := configFlags(t, "translate", `{"schema":1,"bindings":`+testSignatures+`}`)
+	// An explicit target keeps "auto" from resolving to an unsupported host
+	// such as linux/386.
+	target := []string{"-target", "linux/arm64"}
+	o, _, _, err := configFlags(t, "translate", `{"schema":1,"bindings":`+testSignatures+`}`, target...)
 	if err != nil || o.inlineBindings == nil || o.bindings != "" {
 		t.Fatalf("inline: %+v %v", o, err)
 	}
 	if err := o.resolveBindings("", nil); err != nil || o.signatures == nil || o.symbols[0] != "answer" {
 		t.Fatalf("inline resolved: %+v %v", o, err)
 	}
-	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":"dwarf"}`)
+	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":"dwarf"}`, target...)
 	if err != nil || o.bindings != "dwarf" {
 		t.Fatalf("dwarf: %+v %v", o, err)
 	}
-	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":"sig.json"}`)
+	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":"sig.json"}`, target...)
 	if err != nil || o.bindings != filepath.Join(filepath.Dir(o.config), "sig.json") {
 		t.Fatalf("path: %+v %v", o, err)
 	}
-	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":`+testSignatures+`}`, "-bindings", "cli.json")
+	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":`+testSignatures+`}`, "-target", "linux/arm64", "-bindings", "cli.json")
 	if err != nil || o.inlineBindings != nil || o.bindings != "cli.json" {
 		t.Fatalf("flag must replace inline bindings: %+v %v", o, err)
 	}
-	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":{"schema":1,"abi":"c","functions":[{"name":"A","symbol":"a","params":[],"nope":1}]}}`)
+	o, _, _, err = configFlags(t, "translate", `{"schema":1,"bindings":{"schema":1,"abi":"c","functions":[{"name":"A","symbol":"a","params":[],"nope":1}]}}`, target...)
 	if err != nil {
 		t.Fatal(err)
 	}

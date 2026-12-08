@@ -639,3 +639,18 @@ func TestMachORemoveIndirectSections(t *testing.T) {
 		t.Fatalf("pointer reserved1 = %d, want 0", got)
 	}
 }
+
+// TestParseFatHighCount checks that an architecture count with bit 31 set is
+// rejected rather than wrapping negative where int is 32 bits (GOARCH=386).
+func TestParseFatHighCount(t *testing.T) {
+	for _, magic := range []uint32{0xcafebabe, fatMagic64} {
+		for _, n := range []uint32{0x80000000, 0xffffffff} {
+			b := binary.BigEndian.AppendUint32(nil, magic)
+			b = binary.BigEndian.AppendUint32(b, n)
+			b = append(b, make([]byte, 64)...)
+			if _, _, err := parseFat(b); err == nil {
+				t.Errorf("magic %#x count %#x was accepted", magic, n)
+			}
+		}
+	}
+}

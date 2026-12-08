@@ -738,7 +738,7 @@ func validateFrames(b []byte) error {
 		if len(b)-off < 4 {
 			return fmt.Errorf("truncated native unwind record")
 		}
-		n := int(binary.LittleEndian.Uint32(b[off:]))
+		n := uint64(binary.LittleEndian.Uint32(b[off:]))
 		if n == 0 {
 			for _, v := range b[off:] {
 				if v != 0 {
@@ -747,10 +747,10 @@ func validateFrames(b []byte) error {
 			}
 			return nil
 		}
-		if n < 4 || n == int(^uint32(0)) || n > len(b)-off-4 {
+		if n < 4 || n == 0xffffffff || n > uint64(len(b)-off-4) {
 			return fmt.Errorf("unsupported native unwind record length")
 		}
-		off += n + 4
+		off += int(n) + 4
 	}
 	return nil
 }

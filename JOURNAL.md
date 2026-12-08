@@ -7913,3 +7913,55 @@ The `.pyd` limitation holds on amd64 as well: all 32 `.pyd` files in
 `DLLs/` import `python313.dll` by name.
 
 Scratch: `.work/win-py313-amd64/`.
+
+## 2026-12-08: Bao builds with GOARCH=386
+
+Problem: nyancc (a C compiler that imports Bao v0.0.9 to produce `.syso`
+files) is adding GOARCH=386 support, and `GOARCH=386 go build ./...` failed
+inside Bao. Four constants overflowed a 32-bit `int`:
+- `linuxelf/translate.go` `validateFrames`: `n == int(^uint32(0))`.
+- `symedit/archive.go` `writeBSDArchive` and `writeCOFFArchive`:
+  `size > 0xffffffff` and `offset > 0xffffffff`.
+- `translate/dylibunwind.go` `ehFrameRecords`: `n == 0xffffffff`.
+
+A plain `int(...)` cast is not enough. A 32-bit length of `0x80000000` or more
+turns negative and slips past `off+4+n > len(b)`. In `ehFrameRecords` the
+cursor then moves backwards.
+
+Change:
+- `validateFrames` and `ehFrameRecords` keep the record length as `uint64`
+  and compare it with the bytes remaining. They convert to `int` only after
+  the bounds check.
+- The two archive size checks compare `uint64(...)`.
+- An audit of the other `int(Uint32(...))` conversions found three more that
+  compile but misbehave on 386: `parseFat` (architecture count),
+  `elfFile` group-member filtering (`symedit/elf.go`) and group rewriting
+  (`symedit/edit.go`). Each now compares unsigned values. The remaining ones
+  are already safe: a lower bound (`size < 4`, `size < 8`) or a `uint64`
+  comparison rejects a negative value.
+- `internal/cli` `TestConfigBindingForms` now passes `-target linux/arm64`.
+  It used to rely on `auto`, which resolves to the unsupported `linux/386`
+  on a 386 host.
+- `ci/check.sh unit` also runs `go vet ./...` with `GOARCH=386`.
+
+Bao still has no `linux/386` target. This change only lets Bao itself build
+and run on a 32-bit host.
+
+Verification (aarch64 Linux host, Go 1.27.4, qemu-i386 8.2.2 user-mode):
+- `GOARCH=386 go vet ./...` and native `go vet ./...` are clean.
+- `go test -count=1 ./...` passes natively.
+- `GOARCH=386 go test -exec qemu-i386 -count=1 ./...` passes under emulation.
+  Before the test fix, `TestConfigBindingForms` failed with
+  `unsupported target "linux/386"`.
+- New tests: `TestValidateFramesHighLength`, `TestEHFrameRecordsHighLength`,
+  `TestParseFatHighCount`. They feed length or count values of `0x80000000`
+  and above.
+- Negative control: with plain `int` casts in `ehFrameRecords` and
+  `parseFat`, the 386 run panics (`slice bounds out of range
+  [-2147483644:]`, `makeslice: len out of range`). The same code passes on
+  arm64. `validateFrames` was already safe with a cast, because `n < 4`
+  rejects negative values. Its test guards the unsigned form.
+- Not run: the new CI line itself, because Bazel is not installed on this
+  host. Only the equivalent plain `go vet` command ran.
+
+Scratch: `.work/386-negctl/`.

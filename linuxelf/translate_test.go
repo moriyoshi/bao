@@ -436,3 +436,15 @@ func TestCommonSymbolsAllocated(t *testing.T) {
 		t.Error("common with a non-power-of-two alignment accepted")
 	}
 }
+
+// TestValidateFramesHighLength checks that a record length with bit 31 set is
+// rejected rather than wrapping negative where int is 32 bits (GOARCH=386).
+func TestValidateFramesHighLength(t *testing.T) {
+	for _, n := range []uint32{0x80000000, 0xfffffffc, 0xffffffff} {
+		b := binary.LittleEndian.AppendUint32(nil, n)
+		b = append(b, make([]byte, 12)...)
+		if err := validateFrames(b); err == nil {
+			t.Errorf("length %#x was accepted", n)
+		}
+	}
+}
