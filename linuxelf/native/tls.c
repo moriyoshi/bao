@@ -46,6 +46,10 @@ static inline uintptr_t thread_pointer(void) {
     uintptr_t tp;
     __asm__("mr %0, 13" : "=r"(tp));
     return tp;
+#elif defined(__i386__)
+    uintptr_t tp;
+    __asm__("movl %%gs:0, %0" : "=r"(tp));
+    return tp;
 #else
     return (uintptr_t)__builtin_thread_pointer();
 #endif

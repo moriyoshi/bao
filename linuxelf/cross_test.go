@@ -145,7 +145,7 @@ func TestPowerPCLocalDynamicOffsets(t *testing.T) {
 }
 
 func TestCrossRuntimeProvenance(t *testing.T) {
-	for _, arch := range []string{"amd64", "loong64", "ppc64le"} {
+	for _, arch := range []string{"amd64", "loong64", "ppc64le", "386"} {
 		var manifest struct {
 			Files map[string]string `json:"files"`
 		}

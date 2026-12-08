@@ -8031,3 +8031,115 @@ Verification (aarch64 Linux host, Go 1.27.4):
   stand in for that.
 
 Scratch: `.work/w386-s1/`.
+
+## 2026-12-08: linux/386 stage 2: C and C++ translation without TLS
+
+Problem: stage 2 of the linux/386 plan is translating i686 code that uses no
+native TLS. Before this, Bao rejected ELF32 and had no i386 relocation
+binder, runtime or target entry.
+
+Change:
+- Parsing (`linuxelf/object.go`): Bao accepts EM_386 ELF32 ET_REL.
+  - In an SHT_REL entry, each implicit addend moves into the relocation and
+    its field becomes 0, so the image is in RELA form throughout.
+  - `R_386_TLS_DESC_CALL` has no field. 8- and 16-bit relocations are
+    rejected.
+- Encoding: ELF32 RELA. Go's 386 loader reads a 32-bit RELA addend from the
+  entry, sign-extended, and does not add the field
+  (`cmd/link/internal/loadelf/ldelf.go`, Go 1.26.11).
+- `bindI386` (`linuxelf/i386.go`):
+  - `R_386_GOTPC` against `_GLOBAL_OFFSET_TABLE_` passes through, as does
+    `R_386_GOTOFF` to image symbols. `R_386_PLT32`, and GOT32 or GOT32X loads
+    of imports, also pass through. Go's 386 linker applies all of these
+    against the executable's GOT and PLT (`cmd/link/internal/x86/asm.go`).
+  - Go rewrites a GOT32 or GOT32X load of a symbol it defines only for
+    `movl` and `pushl` ("unexpected GOT reloc for non-dynamic symbol"
+    otherwise). Every GOT load of an image symbol therefore becomes
+    `R_386_GOTOFF` to a cell in `.bao.got_cells`, which holds the symbol's
+    address through `R_386_32`.
+  - A missing weak symbol reads a zero cell, calls an
+    `xor %eax,%eax; jmp *%eax` stub, or zeroes a data word.
+  - An `R_386_32` to an import becomes an init-time fixup in writable data,
+    and is rejected (compile with `-fPIC`) in read-only data.
+  - An `R_386_PC32` call (e8/e9) to an import becomes `R_386_PLT32`; any
+    other PC32 to an import is rejected.
+  - A GOT reference without a base register (non-PIC) is rejected.
+  - `__x86.get_pc_thunk.*` becomes local to each image.
+- TLS: any SHF_TLS section or i386 TLS relocation is rejected with "not yet
+  supported on linux/386" (stage 3).
+- Native runtime: `tls.c` reads the i386 thread pointer from `%gs:0`.
+  `linuxelf/native/386/runtime.bin` is built from `tls.c` alone, as on
+  loong64, by `bao-native -target linux/386`.
+  - Every helper was regenerated, because the manifests record the `tls.c`
+    hash. The arm64, amd64, loong64 and ppc64le `runtime.bin` files came out
+    byte-identical; only their manifests changed.
+- Plumbing:
+  - `linux/386` (`i686-unknown-linux-gnu`) is in `bao targets`, and
+    ELF32 EM_386 objects are detected as that target.
+  - The cross linker is `i686-linux-gnu-ld`.
+  - An i386 sysroot is checked for ELFCLASS32 libraries and also looks for
+    `ld-linux.so.2`. Only i386 looks for it, so a 64-bit multilib sysroot that
+    holds it is not rejected.
+  - Library directories include `lib/i386-linux-gnu`.
+  - Generated accessors use `MOVL ... AX`.
+- Rejected on linux/386 with explicit messages: typed bindings (now in
+  `resolvePlatform`, before any work), shared-object input and
+  `-linux-static-tls`.
+- Docs: a README platform row, "In progress", and a docs/linux.md "386"
+  section.
+
+Verification (aarch64 Linux host; Go 1.27.4 for Bao, Go 1.26.11 for the
+consumer):
+- Toolchain image: the scratch `bao-cross-386:scratch` image is
+  `bao-cpp-cross:20261108` plus Debian snapshot 20261108T000000Z
+  packages: `gcc-i686-linux-gnu=4:14.2.0-1`, `g++-i686-linux-gnu`,
+  `gcc-14-i686-linux-gnu=14.2.0-19cross1`, `binutils-i686-linux-gnu=2.44-3`
+  and `libc6-dev-i386-cross=2.41-11cross1`, with QEMU 10.0.13. Its
+  Dockerfile is in `.work/w386-s2/image/`; stage 5 moves this into
+  `testdata/toolchains`.
+- Purego baseline: a `CGO_ENABLED=0 GOARCH=386` program using purego v0.11.3
+  runs under `qemu-i386 -L /usr/i686-linux-gnu`, and gets a 64-bit `llabs`
+  result through EDX:EAX.
+- End to end (`.work/w386-s2/fixture/run.sh`, emulated execution):
+  - The fixture is `lib.c` plus `cxx.cc`. It has imports, `environ`,
+    pointers to imports in `.data` and RELRO, constructors and destructors,
+    a libc `qsort` callback, a missing weak function and variable,
+    `__divdi3`/`__umoddi3` from libgcc_s, and a C++ `std::runtime_error`
+    thrown and caught through registered `.eh_frame`.
+  - It is compiled `-O2 -fPIC`, with and without `-fno-plt`, archived, and
+    translated by `bao build -target linux/386 -sysroot /usr/i686-linux-gnu`.
+  - The consumer is a `CGO_ENABLED=0 GOARCH=386` program built with
+    GOTOOLCHAIN=go1.26.11. It ran under qemu-i386 at GOMAXPROCS 1 and 4,
+    three times each, for both variants: 12 of 12 runs printed the native C
+    control's line, `ops=1040 format=v7/1359/5 env=1 weak=120
+    div=1884332467 throw=25 ctor=42`, then `fini=99`.
+  - The control is the same objects linked by i686 g++ and run under
+    qemu-i386.
+- Negative controls:
+  - Without the pointer-cell rewrite, the `-fno-plt` consumer fails to link
+    with "unexpected GOT reloc for non-dynamic symbol lib_global_op", and
+    again for `__dso_handle` in the runtime.
+  - Without moving REL addends, the consumer dies with SIGTRAP.
+  - A TLS object, a `-fno-pic` object, an x86_64 sysroot, a target mismatch
+    and `-bindings dwarf` are each rejected with their messages.
+- Byte identity: `.work/w386-s1/gen.sh` with the final binary reproduces the
+  stage 1 baseline (parent of stage 1) for arm64, amd64 (GD, GNU2), loong64
+  and ppc64le in static and shared-object modes.
+- Unit tests:
+  - Run: `go vet ./...` and `GOARCH=386 go vet ./...` are clean. The 386 vet
+    caught a new `len(out) > 0xffffffff`, fixed. `go test -count=1 ./...`
+    passes.
+  - Run under `qemu-i386`: `GOARCH=386 go test -exec qemu-i386` for
+    `./linuxelf`, `./toolchain` and `./internal/cli`.
+  - New: `TestI386RELAddendsMoveIntoRelocs`, `TestI386ELF32RoundTrip`,
+    `TestBindI386`, `TestBindI386Rejections`, `TestI386TLSRejected` and
+    `TestDetectI386ELF32`. 386 is added to `TestCrossRuntimeProvenance`.
+
+Limitations:
+- No native TLS, shared objects, static TLS or typed bindings yet.
+- Clang-built i386 objects and Rust i686 staticlibs are untested.
+- The glibc moved-symbol list (`glibcmoved.go`) was derived for 64-bit
+  targets and is unchecked for i386 version nodes.
+- Only emulated execution ran.
+
+Scratch: `.work/w386-s2/`.

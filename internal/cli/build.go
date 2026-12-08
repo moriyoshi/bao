@@ -133,6 +133,9 @@ func resolvePlatform(ctx context.Context, o *nativeFlags, target toolchain.Targe
 	if len(o.linuxSystemLibraries) > 0 && !strings.HasPrefix(target.Name, "linux/") {
 		return usage("-linux-system-library requires a Linux target")
 	}
+	if target.Name == "linux/386" && (o.bindings != "" || o.inlineBindings != nil) {
+		return usage("typed bindings are not yet supported on linux/386; omit -bindings and call exports through purego")
+	}
 	if len(o.linuxMaxSymbolVersions) > 0 && !strings.HasPrefix(target.Name, "linux/") {
 		return usage("-linux-max-symbol-version requires a Linux target")
 	}

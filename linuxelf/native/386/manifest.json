@@ -1,0 +1,14 @@
+{
+  "compiler": "i686-linux-gnu-gcc (Debian 14.2.0-19) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.\n\n",
+  "files": {
+    "../tls.c": "7a54885f3627eec5a9800a14494c3f5bc54526d562527cc349d29d997eecb21c",
+    "runtime.bin": "f4bb45e3fbed5e0599fae701418ea345fac41fad2b706e2a4a0217aee5a342b0"
+  },
+  "flags": [
+    "-O2",
+    "-fPIC",
+    "-fno-omit-frame-pointer",
+    "-c"
+  ],
+  "target": "linux/386"
+}

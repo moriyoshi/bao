@@ -1,13 +1,13 @@
 # Linux targets
 
-Reference for producing packages for linux/arm64, linux/amd64, linux/loong64
-and linux/ppc64le. [Platform support](../README.md#platform-support) lists
+Reference for producing packages for linux/arm64, linux/amd64, linux/loong64,
+linux/ppc64le and, in progress, linux/386. [Platform support](../README.md#platform-support) lists
 where each target has run.
 
 ## Building
 
-`bao build` and `bao translate` handle Linux ELF64 relocatable code for each
-target, independently of the Darwin container workaround. They read system
+`bao build` and `bao translate` handle Linux ELF64 relocatable code (ELF32 on
+linux/386) for each target, independently of the Darwin container workaround. They read system
 exports from actual target glibc/libgcc shared libraries in a producer sysroot. The final executable is
 Linux ELF and uses the stock Go internal linker.
 
@@ -59,6 +59,31 @@ Clang 19.1.7/libstdc++ C++ lifecycle suites run under QEMU; see
 from the same cross image before those C++ legs; release reuses the validated
 CI results. See the [cross-image recipe](../testdata/toolchains/README.md) and
 [C++ checks](../examples/cpp_linux/README.md).
+
+### 386
+
+linux/386 (i686, glibc) is being added in stages and is not yet a supported
+profile. Today `build -target linux/386 -sysroot /usr/i686-linux-gnu` accepts
+PIC ELF32 objects and archives, including C++ that throws and catches
+exceptions, with these limits:
+
+- Native thread-local storage, [shared-object input](#shared-objects) and
+  `-linux-static-tls` are rejected.
+- Typed bindings are rejected; call exports through PureGo, for example with
+  `purego.SyscallN` on a `SymbolAddrN` accessor.
+- Code must be PIC (`-fPIC`): an absolute reference to an import from code is
+  rejected, as is a GOT reference without a base register.
+
+Bao reads the i386 SHT_REL relocations, moves each implicit addend into the
+relocation and writes ELF32 RELA, which Go's linker reads. `%ebx`-relative PIC
+code keeps its instructions: Go's linker applies `R_386_GOTPC`, `R_386_GOTOFF`
+and GOT and PLT references to imports against the executable's GOT. Go rewrites
+a GOT load of a symbol it defines only for `movl` and `pushl`, so Bao points
+each GOT load of an image symbol, such as `call *f@GOT(%ebx)` from
+`-fno-plt`, at a private cell that holds the symbol's address. Each image keeps
+its own `__x86.get_pc_thunk.*` helpers. The checked environment is GCC 14.2.0,
+glibc 2.41 and binutils 2.44 cross tools on an arm64 host, with a
+`CGO_ENABLED=0 GOARCH=386` consumer run under QEMU 10.0.13.
 
 ## Imports and symbol versions
 
