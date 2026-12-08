@@ -150,6 +150,13 @@ var soArches = map[elf.Machine]soArch{
 		uint32(elf.R_LARCH_TLS_TPREL64): soStaticTLS, uint32(elf.R_LARCH_TLS_DESC64): soDescriptor, uint32(elf.R_LARCH_IRELATIVE): soIndirect,
 		uint32(elf.R_LARCH_COPY): soCopy,
 	}, func(t uint32) string { return elf.R_LARCH(t).String() }, false, true},
+	// i386 tables are REL: implicitAddend reads each addend from its slot.
+	elf.EM_386: {elf.R_AARCH64(elf.R_386_32), map[uint32]soKind{
+		uint32(elf.R_386_NONE): soNone, uint32(elf.R_386_RELATIVE): soRelative, uint32(elf.R_386_32): soAbsolute,
+		uint32(elf.R_386_GLOB_DAT): soAbsolute, uint32(elf.R_386_JMP_SLOT): soAbsolute, uint32(elf.R_386_TLS_DTPMOD32): soModule,
+		uint32(elf.R_386_TLS_DTPOFF32): soTLSOffset, uint32(elf.R_386_TLS_TPOFF): soStaticTLS, uint32(elf.R_386_TLS_TPOFF32): soStaticTLS,
+		uint32(elf.R_386_TLS_DESC): soDescriptor, uint32(elf.R_386_IRELATIVE): soIndirect, uint32(elf.R_386_COPY): soCopy,
+	}, func(t uint32) string { return elf.R_386(t).String() }, true, true},
 	elf.EM_PPC64: {elf.R_AARCH64(elf.R_PPC64_ADDR64), map[uint32]soKind{
 		uint32(elf.R_PPC64_NONE): soNone, uint32(elf.R_PPC64_RELATIVE): soRelative, uint32(elf.R_PPC64_ADDR64): soAbsolute,
 		uint32(elf.R_PPC64_GLOB_DAT): soAbsolute, uint32(elf.R_PPC64_JMP_SLOT): soAbsolute, uint32(elf.R_PPC64_DTPMOD64): soModule,
@@ -165,11 +172,12 @@ type delinked struct {
 }
 
 type dynReloc struct {
-	relr bool // packed relative relocation
-	off  uint64
-	typ  elf.R_AARCH64
-	sym  uint32
-	add  int64
+	relr     bool // packed relative relocation
+	implicit bool // REL: the addend is in the relocated slot
+	off      uint64
+	typ      elf.R_AARCH64
+	sym      uint32
+	add      int64
 }
 
 func delink(data []byte, ns string) (*delinked, error) {
@@ -178,14 +186,26 @@ func delink(data []byte, ns string) (*delinked, error) {
 		return nil, err
 	}
 	defer f.Close()
-	if f.Class != elf.ELFCLASS64 || f.Data != elf.ELFDATA2LSB || f.Type != elf.ET_DYN {
-		return nil, fmt.Errorf("requires a little-endian ELF64 shared object, not %s/%s/%s", f.Class, f.Data, f.Type)
+	// i386 is the one ELF32 machine; its dynamic relocations are REL.
+	elf32 := f.Machine == elf.EM_386
+	class, flagsAt := elf.ELFCLASS64, 48
+	if elf32 {
+		class, flagsAt = elf.ELFCLASS32, 36
+	}
+	if f.Class != class || f.Data != elf.ELFDATA2LSB || f.Type != elf.ET_DYN {
+		return nil, fmt.Errorf("requires a little-endian %s %s shared object, not %s/%s/%s", class, f.Machine, f.Class, f.Data, f.Type)
 	}
 	arch, ok := soArches[f.Machine]
 	if !ok {
 		return nil, fmt.Errorf("unsupported shared-object machine %s", f.Machine)
 	}
-	flags := binary.LittleEndian.Uint32(data[48:])
+	word := uint64(8)
+	getWord := func(b []byte) uint64 { return binary.LittleEndian.Uint64(b) }
+	if elf32 {
+		word = 4
+		getWord = func(b []byte) uint64 { return uint64(binary.LittleEndian.Uint32(b)) }
+	}
+	flags := binary.LittleEndian.Uint32(data[flagsAt:])
 	if f.Machine == elf.EM_PPC64 && flags&3 != 2 {
 		return nil, fmt.Errorf("requires PowerPC64 ELFv2 ABI")
 	}
@@ -267,7 +287,13 @@ func delink(data []byte, ns string) (*delinked, error) {
 	if info.Needed, err = f.DynString(elf.DT_NEEDED); err != nil {
 		return nil, err
 	}
-	for _, tag := range []elf.DynTag{elf.DT_TEXTREL, elf.DT_REL, elf.DT_RELSZ, elf.DT_PREINIT_ARRAY} {
+	// Each machine has one relocation format: glibc's i386 ld.so applies
+	// only REL, and the 64-bit ones only RELA.
+	relTag, relSize, relEnt, relEntSize, otherTag, otherSize := elf.DT_RELA, elf.DT_RELASZ, elf.DT_RELAENT, uint64(24), elf.DT_REL, elf.DT_RELSZ
+	if elf32 {
+		relTag, relSize, relEnt, relEntSize, otherTag, otherSize = elf.DT_REL, elf.DT_RELSZ, elf.DT_RELENT, 8, elf.DT_RELA, elf.DT_RELASZ
+	}
+	for _, tag := range []elf.DynTag{elf.DT_TEXTREL, otherTag, otherSize, elf.DT_PREINIT_ARRAY} {
 		if _, ok, err := dyn(tag); err != nil {
 			return nil, err
 		} else if ok {
@@ -286,14 +312,14 @@ func delink(data []byte, ns string) (*delinked, error) {
 	}
 	if kind, ok, err := dyn(elf.DT_PLTREL); err != nil {
 		return nil, err
-	} else if ok && elf.DynTag(kind) != elf.DT_RELA {
-		return nil, fmt.Errorf("PLT relocations must be RELA")
+	} else if ok && elf.DynTag(kind) != relTag {
+		return nil, fmt.Errorf("PLT relocations must be %s", strings.TrimPrefix(relTag.String(), "DT_"))
 	}
 
 	var relocs []dynReloc
 	type table struct{ addr, size uint64 }
 	var tables []table
-	for _, t := range [][3]elf.DynTag{{elf.DT_RELA, elf.DT_RELASZ, elf.DT_RELAENT}, {elf.DT_JMPREL, elf.DT_PLTRELSZ, 0}} {
+	for _, t := range [][3]elf.DynTag{{relTag, relSize, relEnt}, {elf.DT_JMPREL, elf.DT_PLTRELSZ, 0}} {
 		addr, ok, err := dyn(t[0])
 		if err != nil {
 			return nil, err
@@ -308,11 +334,11 @@ func delink(data []byte, ns string) (*delinked, error) {
 		if t[2] != 0 {
 			if ent, ok, err := dyn(t[2]); err != nil {
 				return nil, err
-			} else if ok && ent != 24 {
-				return nil, fmt.Errorf("unsupported RELA entry size %d", ent)
+			} else if ok && ent != relEntSize {
+				return nil, fmt.Errorf("unsupported %s entry size %d", strings.TrimPrefix(relTag.String(), "DT_"), ent)
 			}
 		}
-		if size%24 != 0 || addr+size < addr || addr+size > end || !segment(addr, size, elf.PF_R) {
+		if size%relEntSize != 0 || addr+size < addr || addr+size > end || !segment(addr, size, elf.PF_R) {
 			return nil, fmt.Errorf("dynamic relocation table outside the loaded image")
 		}
 		// Some linkers count .rela.plt in DT_RELASZ as well.
@@ -326,9 +352,14 @@ func delink(data []byte, ns string) (*delinked, error) {
 			continue
 		}
 		tables = append(tables, table{addr, size})
-		for p := img[addr : addr+size]; len(p) > 0; p = p[24:] {
-			word := binary.LittleEndian.Uint64(p[8:])
-			relocs = append(relocs, dynReloc{off: binary.LittleEndian.Uint64(p), typ: elf.R_AARCH64(uint32(word)), sym: uint32(word >> 32), add: int64(binary.LittleEndian.Uint64(p[16:]))})
+		for p := img[addr : addr+size]; len(p) > 0; p = p[relEntSize:] {
+			if elf32 {
+				info := binary.LittleEndian.Uint32(p[4:])
+				relocs = append(relocs, dynReloc{implicit: true, off: uint64(binary.LittleEndian.Uint32(p)), typ: elf.R_AARCH64(elf.R_TYPE32(info)), sym: elf.R_SYM32(info)})
+				continue
+			}
+			info := binary.LittleEndian.Uint64(p[8:])
+			relocs = append(relocs, dynReloc{off: binary.LittleEndian.Uint64(p), typ: elf.R_AARCH64(uint32(info)), sym: uint32(info >> 32), add: int64(binary.LittleEndian.Uint64(p[16:]))})
 		}
 	}
 	if addr, ok, err := dyn(dtRELR); err != nil {
@@ -340,32 +371,34 @@ func delink(data []byte, ns string) (*delinked, error) {
 		}
 		if ent, ok, err := dyn(dtRELRENT); err != nil {
 			return nil, err
-		} else if ok && ent != 8 {
+		} else if ok && ent != word {
 			return nil, fmt.Errorf("unsupported RELR entry size %d", ent)
 		}
-		if size%8 != 0 || addr+size < addr || addr+size > end {
+		if size%word != 0 || addr+size < addr || addr+size > end {
 			return nil, fmt.Errorf("RELR table outside the loaded image")
 		}
-		// Packed relative relocations keep their addend in place.
+		// Packed relative relocations keep their addend in place. An entry
+		// is an address, or a bitmap of the next word*8-1 words.
+		bits := word * 8
 		var where uint64
-		for p := img[addr : addr+size]; len(p) > 0; p = p[8:] {
-			word := binary.LittleEndian.Uint64(p)
+		for p := img[addr : addr+size]; len(p) > 0; p = p[word:] {
+			entry := getWord(p)
 			var places []uint64
-			if word&1 == 0 {
-				places, where = []uint64{word}, word+8
+			if entry&1 == 0 {
+				places, where = []uint64{entry}, entry+word
 			} else {
-				for bit := uint64(1); bit < 64; bit++ {
-					if word>>bit&1 != 0 {
-						places = append(places, where+(bit-1)*8)
+				for bit := uint64(1); bit < bits; bit++ {
+					if entry>>bit&1 != 0 {
+						places = append(places, where+(bit-1)*word)
 					}
 				}
-				where += 63 * 8
+				where += (bits - 1) * word
 			}
 			for _, off := range places {
-				if off+8 < off || off+8 > end {
+				if off+word < off || off+word > end {
 					return nil, fmt.Errorf("RELR relocation outside the loaded image")
 				}
-				relocs = append(relocs, dynReloc{off: off, relr: true, add: int64(binary.LittleEndian.Uint64(img[off:]))})
+				relocs = append(relocs, dynReloc{off: off, relr: true, add: signedWord(getWord(img[off:]), word)})
 			}
 		}
 	}
@@ -409,7 +442,7 @@ func delink(data []byte, ns string) (*delinked, error) {
 		}
 		return imports[s.Name]
 	}
-	// Each relocated 8-byte slot, for constructor tables and overlap checks.
+	// Each relocated pointer slot, for constructor tables and overlap checks.
 	slots := map[uint64]reloc{}
 	var out, template []reloc
 	for _, r := range relocs {
@@ -417,16 +450,19 @@ func delink(data []byte, ns string) (*delinked, error) {
 		if r.relr {
 			kind, name = soRelative, "RELR"
 		}
-		width := uint64(8)
+		width := word
 		if kind == soDescriptor {
-			width = 16
+			width = 2 * word
 		}
 		if kind == soNone {
 			continue
 		}
 		info.Relocations[name]++
-		if r.off%8 != 0 || !segment(r.off, width, elf.PF_W) {
+		if r.off%word != 0 || !segment(r.off, width, elf.PF_W) {
 			return nil, fmt.Errorf("%s at %#x is not an aligned slot in a writable segment; text relocations are unsupported", name, r.off)
+		}
+		if r.implicit {
+			r.add = implicitAddend(elf.R_386(r.typ), img[r.off:r.off+width])
 		}
 		var sym elf.Symbol
 		if r.sym != 0 {
@@ -450,13 +486,18 @@ func delink(data []byte, ns string) (*delinked, error) {
 				if sym.Name == "__tls_get_addr_opt" {
 					return nil, fmt.Errorf("shared object uses __tls_get_addr_opt; link it with --no-tls-get-addr-optimize")
 				}
+				if elf32 && sym.Name == "__tls_get_addr" {
+					// The Sun dialect passes its argument on the stack;
+					// GNU code calls ___tls_get_addr with it in EAX.
+					return nil, fmt.Errorf("shared object imports __tls_get_addr, the Sun-dialect i386 TLS entry point; build it with GCC or Clang's default GNU TLS dialect")
+				}
 				q.sym = importSym(sym)
 			case elf.ST_TYPE(sym.Info) == elf.STT_TLS:
 				return nil, fmt.Errorf("%s at %#x takes the address of thread-local %s", name, r.off, sym.Name)
 			case elf.ST_TYPE(sym.Info) == elf.STT_GNU_IFUNC:
 				return nil, fmt.Errorf("%s at %#x refers to indirect function %s, which is unsupported", name, r.off, sym.Name)
 			case sym.Section == elf.SHN_ABS:
-				binary.LittleEndian.PutUint64(img[r.off:], sym.Value+uint64(r.add))
+				m.putPtr(img[r.off:], sym.Value+uint64(r.add))
 				continue
 			case sym.Section >= elf.SHN_LORESERVE:
 				return nil, fmt.Errorf("%s at %#x refers to unsupported symbol %s", name, r.off, sym.Name)
@@ -479,7 +520,7 @@ func delink(data []byte, ns string) (*delinked, error) {
 			}
 			if kind == soModule {
 				// Bao's resolver reads only the offset word.
-				clear(img[r.off : r.off+8])
+				clear(img[r.off : r.off+word])
 				if _, dup := slots[r.off]; dup {
 					return nil, fmt.Errorf("overlapping dynamic relocations at %#x", r.off)
 				}
@@ -502,7 +543,7 @@ func delink(data []byte, ns string) (*delinked, error) {
 		default:
 			return nil, fmt.Errorf("unsupported dynamic relocation %s at %#x", name, r.off)
 		}
-		for w := uint64(0); w < width; w += 8 {
+		for w := uint64(0); w < width; w += word {
 			if _, dup := slots[r.off+w]; dup {
 				return nil, fmt.Errorf("overlapping dynamic relocations at %#x", r.off+w)
 			}
@@ -512,12 +553,12 @@ func delink(data []byte, ns string) (*delinked, error) {
 		out = append(out, q)
 		// TLS initializers are relocated in the per-thread template as well.
 		if tls != nil && q.typ == arch.abs && r.off >= tls.Vaddr && r.off < tls.Vaddr+tls.Filesz {
-			if r.off+8 > tls.Vaddr+tls.Filesz {
+			if r.off+word > tls.Vaddr+tls.Filesz {
 				return nil, fmt.Errorf("relocation at %#x crosses the end of the TLS initializer", r.off)
 			}
 			t := q
 			t.off -= tls.Vaddr
-			clear(m.sections[tlsSect].data[t.off : t.off+8])
+			clear(m.sections[tlsSect].data[t.off : t.off+word])
 			template = append(template, t)
 		}
 	}
@@ -528,8 +569,14 @@ func delink(data []byte, ns string) (*delinked, error) {
 
 	// Constructors run in ELF order: DT_INIT, then DT_INIT_ARRAY. Bao runs a
 	// finalizer table backwards, so DT_FINI leads the DT_FINI_ARRAY entries.
+	// x86 code has no alignment requirement; the i386 check stays loose
+	// rather than changing what amd64 accepts.
+	codeAlign := uint64(4)
+	if elf32 {
+		codeAlign = 1
+	}
 	code := func(what string, target uint64) error {
-		if !segment(target, 4, elf.PF_X) || target%4 != 0 {
+		if !segment(target, 4, elf.PF_X) || target%codeAlign != 0 {
 			return fmt.Errorf("%s target %#x is not in an executable segment", what, target)
 		}
 		return nil
@@ -543,11 +590,11 @@ func delink(data []byte, ns string) (*delinked, error) {
 		if err != nil {
 			return nil, err
 		}
-		if size%8 != 0 || addr%8 != 0 || addr+size < addr || !segment(addr, size, elf.PF_R) {
+		if size%word != 0 || addr%word != 0 || addr+size < addr || !segment(addr, size, elf.PF_R) {
 			return nil, fmt.Errorf("%s outside the loaded image", addrTag)
 		}
 		var targets []uint64
-		for off := addr; off < addr+size; off += 8 {
+		for off := addr; off < addr+size; off += word {
 			r, ok := slots[off]
 			if !ok || r.sym != blobSym || r.typ != arch.abs {
 				return nil, fmt.Errorf("%s entry at %#x is not a relocated pointer into the image", addrTag, off)
@@ -593,9 +640,10 @@ func delink(data []byte, ns string) (*delinked, error) {
 		if len(t.targets) == 0 {
 			continue
 		}
-		s := section{name: t.name, typ: t.typ, flags: elf.SHF_ALLOC | elf.SHF_WRITE, align: 8, size: uint64(len(t.targets) * 8), data: make([]byte, len(t.targets)*8)}
+		n := uint64(len(t.targets)) * word
+		s := section{name: t.name, typ: t.typ, flags: elf.SHF_ALLOC | elf.SHF_WRITE, align: word, size: n, data: make([]byte, n)}
 		for i, target := range t.targets {
-			s.relocs = append(s.relocs, reloc{off: uint64(i * 8), sym: blobSym, typ: arch.abs, add: int64(target)})
+			s.relocs = append(s.relocs, reloc{off: uint64(i) * word, sym: blobSym, typ: arch.abs, add: int64(target)})
 		}
 		m.addSection(s)
 	}
@@ -749,13 +797,35 @@ func delink(data []byte, ns string) (*delinked, error) {
 	}
 	sort.Slice(info.Versions, func(i, j int) bool { return info.Versions[i].Name < info.Versions[j].Name })
 	info.ImageSize = end + sharedObjectPad
-	info.CheckOffset = (end + 7) &^ 7
+	info.CheckOffset = (end + word - 1) &^ (word - 1)
 	out = append(out, reloc{off: info.CheckOffset, sym: blobSym, typ: arch.abs})
 	b := &m.sections[blobSect]
 	b.data = append(img, make([]byte, sharedObjectPad)...)
 	b.size = uint64(len(b.data))
 	b.relocs = out
 	return d, nil
+}
+
+// implicitAddend reads an i386 REL addend from the relocated slot, as glibc's
+// ld.so does. GLOB_DAT, JUMP_SLOT (which holds a lazy PLT address) and
+// DTPMOD32 overwrite their slot; a TLS descriptor keeps its addend in the
+// argument word.
+func implicitAddend(t elf.R_386, slot []byte) int64 {
+	switch t {
+	case elf.R_386_GLOB_DAT, elf.R_386_JMP_SLOT, elf.R_386_TLS_DTPMOD32:
+		return 0
+	case elf.R_386_TLS_DESC:
+		return int64(int32(binary.LittleEndian.Uint32(slot[4:])))
+	}
+	return int64(int32(binary.LittleEndian.Uint32(slot)))
+}
+
+// signedWord sign-extends a 4- or 8-byte value.
+func signedWord(v, word uint64) int64 {
+	if word == 4 {
+		return int64(int32(uint32(v)))
+	}
+	return int64(v)
 }
 
 // lowerImageTLS fills a shared-object image's TLS slots once the template

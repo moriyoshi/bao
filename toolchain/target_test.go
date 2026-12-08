@@ -94,6 +94,25 @@ func TestDetectI386ELF32(t *testing.T) {
 	if target, _, err := Detect(path); err == nil {
 		t.Fatalf("ELF64 EM_386 accepted as %s", target.Name)
 	}
+	// A linked i386 shared object is a whole linux/386 input; an ELF64 one
+	// claiming EM_386 is refused.
+	b[4] = 1
+	binary.LittleEndian.PutUint16(b[16:], 3) // ET_DYN
+	os.WriteFile(path, b, 0o644)
+	if target, archive, err := Detect(path); err != nil || archive || target.Name != "linux/386" {
+		t.Fatalf("i386 shared object detection: %+v %v %v", target, archive, err)
+	}
+	b64 := make([]byte, 64)
+	copy(b64, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+	binary.LittleEndian.PutUint16(b64[16:], 3) // ET_DYN
+	binary.LittleEndian.PutUint16(b64[18:], 3) // EM_386
+	binary.LittleEndian.PutUint32(b64[20:], 1) // EV_CURRENT
+	binary.LittleEndian.PutUint16(b64[52:], 64)
+	binary.LittleEndian.PutUint16(b64[58:], 64)
+	os.WriteFile(path, b64, 0o644)
+	if _, _, err := Detect(path); err == nil || !strings.Contains(err.Error(), "ELF32 for i386") {
+		t.Fatalf("ELF64 EM_386 shared object: %v", err)
+	}
 	if DefaultLinker(Target{Name: "linux/386"}) != "i686-linux-gnu-ld" && runtime.GOARCH != "386" {
 		t.Fatal("linux/386 cross linker")
 	}
