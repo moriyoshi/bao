@@ -155,14 +155,104 @@ func TestBindI386Rejections(t *testing.T) {
 	}
 }
 
-func TestI386TLSRejected(t *testing.T) {
-	m := i386Image([]byte{0x8d, 0x04, 0x1d, 0, 0, 0, 0}, []reloc{{off: 3, sym: 1, typ: elf.R_AARCH64(elf.R_386_TLS_GD)}}, symbol{name: "x", info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_TLS)})
-	if err := (&Plan{Namespace: "t_"}).lowerDynamicTLS(m); err == nil || !strings.Contains(err.Error(), "not yet supported on linux/386") {
-		t.Fatalf("TLS relocation: %v", err)
+// i386TLSImage has .tdata with x at 0 and y at 8, and text using them.
+func i386TLSImage(text []byte, relocs []reloc) *image {
+	tls := func(name string, value uint64) symbol {
+		return symbol{name: name, info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_TLS), sect: 3, value: value, size: 4}
 	}
-	m = i386Image(nil, nil)
-	m.sections = append(m.sections, section{name: ".tbss", typ: elf.SHT_NOBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE | elf.SHF_TLS, align: 4, size: 4})
-	if err := (&Plan{Namespace: "t_"}).lowerDynamicTLS(m); err == nil || !strings.Contains(err.Error(), "not yet supported on linux/386") {
-		t.Fatalf("TLS section: %v", err)
+	m := i386Image(text, relocs, tls("x", 0), tls("y", 8), symbol{name: "t_tls_get_addr", info: byte(elf.STB_GLOBAL) << 4}, symbol{name: "_TLS_MODULE_BASE_", info: byte(elf.STB_GLOBAL) << 4})
+	m.sections = append(m.sections, section{name: ".tdata", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE | elf.SHF_TLS, align: 4, size: 16, data: make([]byte, 16)})
+	return m
+}
+
+func i386Reloc(off uint64, sym uint32, t elf.R_386, add int64) reloc {
+	return reloc{off: off, sym: sym, typ: elf.R_AARCH64(t), add: add}
+}
+
+func TestI386GDLDLowering(t *testing.T) {
+	text := []byte{
+		0x8d, 0x04, 0x1d, 0, 0, 0, 0, // 0: leal x@tlsgd(,%ebx,1), %eax
+		0xe8, 0, 0, 0, 0, // 7: call ___tls_get_addr@PLT
+		0x8d, 0x83, 0, 0, 0, 0, // 12: leal y@tlsldm(%ebx), %eax
+		0xff, 0x93, 0, 0, 0, 0, // 18: call *___tls_get_addr@GOT(%ebx)
+		0x8b, 0x80, 0, 0, 0, 0, // 24: movl y@dtpoff+4(%eax), %eax
+	}
+	m := i386TLSImage(text, []reloc{i386Reloc(3, 1, elf.R_386_TLS_GD, 0), i386Reloc(8, 3, elf.R_386_PLT32, -4), i386Reloc(14, 2, elf.R_386_TLS_LDM, 0), i386Reloc(20, 3, elf.R_386_GOT32X, 0), i386Reloc(26, 2, elf.R_386_TLS_LDO_32, 4)})
+	p := &Plan{Namespace: "t_"}
+	if err := p.lowerDynamicTLS(m); err != nil {
+		t.Fatal(err)
+	}
+	r := m.sections[1].relocs
+	if len(r) != 4 || elf.R_386(r[0].typ) != elf.R_386_GOTOFF || elf.R_386(r[1].typ) != elf.R_386_PLT32 || elf.R_386(r[2].typ) != elf.R_386_GOTOFF || elf.R_386(r[3].typ) != elf.R_386_GOT32X {
+		t.Fatalf("relocs %+v", r)
+	}
+	gd, ld := m.symbols[r[0].sym], m.symbols[r[2].sym]
+	desc := m.sections[gd.sect]
+	if gd.size != 8 || ld.size != 8 || gd.sect != ld.sect || desc.name != ".bao.tls_descriptors" || len(desc.relocs) != 0 {
+		t.Fatalf("descriptors %+v %+v %+v", gd, ld, desc)
+	}
+	// GD's second word is x's template offset; LD's is the block base, 0.
+	if binary.LittleEndian.Uint32(desc.data[gd.value+4:]) != 0 || binary.LittleEndian.Uint32(desc.data[ld.value+4:]) != 0 || gd.value == ld.value {
+		t.Fatalf("descriptor words % x", desc.data)
+	}
+	if got := binary.LittleEndian.Uint32(text[26:]); got != 12 {
+		t.Fatalf("y@dtpoff+4 folded to %d", got)
+	}
+	if !bytes.Equal(text[:3], []byte{0x8d, 0x04, 0x1d}) || text[7] != 0xe8 || text[18] != 0xff {
+		t.Fatal("instructions changed")
+	}
+}
+
+func TestI386GNU2Lowering(t *testing.T) {
+	text := []byte{
+		0x8d, 0x83, 0, 0, 0, 0, // 0: leal y@tlsdesc(%ebx), %eax
+		0xff, 0x10, // 6: call *y@tlscall(%eax)
+		0x8d, 0x83, 0, 0, 0, 0, // 8: leal _TLS_MODULE_BASE_@tlsdesc(%ebx), %eax
+		0xff, 0x10, // 14: call *_TLS_MODULE_BASE_@tlscall(%eax)
+	}
+	m := i386TLSImage(text, []reloc{i386Reloc(2, 2, elf.R_386_TLS_GOTDESC, 0), i386Reloc(6, 2, elf.R_386_TLS_DESC_CALL, 0), i386Reloc(10, 4, elf.R_386_TLS_GOTDESC, 0), i386Reloc(14, 4, elf.R_386_TLS_DESC_CALL, 0)})
+	p := &Plan{Namespace: "t_"}
+	if err := p.lowerDynamicTLS(m); err != nil {
+		t.Fatal(err)
+	}
+	r := m.sections[1].relocs
+	if len(r) != 2 || elf.R_386(r[0].typ) != elf.R_386_GOTOFF || elf.R_386(r[1].typ) != elf.R_386_GOTOFF {
+		t.Fatalf("relocs %+v", r)
+	}
+	y, base := m.symbols[r[0].sym], m.symbols[r[1].sym]
+	desc := m.sections[y.sect]
+	if binary.LittleEndian.Uint32(desc.data[y.value+4:]) != 8 || binary.LittleEndian.Uint32(desc.data[base.value+4:]) != 0 {
+		t.Fatalf("descriptor words % x", desc.data)
+	}
+	if len(desc.relocs) != 2 || elf.R_386(desc.relocs[0].typ) != elf.R_386_32 || m.symbols[desc.relocs[0].sym].name != "t_tls_thunk" || desc.relocs[0].off != y.value {
+		t.Fatalf("thunk words %+v", desc.relocs)
+	}
+	if m.symbols[4].name == "_TLS_MODULE_BASE_" || len(p.TLSDescriptorSymbols) != 2 {
+		t.Fatal("module base not retired or descriptors not listed")
+	}
+}
+
+func TestI386TLSRejections(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		text   []byte
+		relocs []reloc
+		want   string
+	}{
+		{"initial exec", []byte{0x8b, 0x83, 0, 0, 0, 0}, []reloc{i386Reloc(2, 1, elf.R_386_TLS_GOTIE, 0)}, "unsupported i386 TLS model"},
+		{"local exec", []byte{0x65, 0xa1, 0, 0, 0, 0}, []reloc{i386Reloc(2, 1, elf.R_386_TLS_LE_32, 0)}, "unsupported i386 TLS model"},
+		{"Sun GD", []byte{0x8d, 0x83, 0, 0, 0, 0}, []reloc{i386Reloc(2, 1, elf.R_386_TLS_GD_32, 0)}, "unsupported i386 TLS model"},
+		{"GD without call", []byte{0x8d, 0x04, 0x1d, 0, 0, 0, 0}, []reloc{i386Reloc(3, 1, elf.R_386_TLS_GD, 0)}, "incomplete i386 GD/LD"},
+		{"GD calling another function", []byte{0x8d, 0x04, 0x1d, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0}, []reloc{i386Reloc(3, 1, elf.R_386_TLS_GD, 0), i386Reloc(8, 2, elf.R_386_PLT32, -4)}, "resolver call"},
+		{"GD with a gap before the call", []byte{0x8d, 0x04, 0x1d, 0, 0, 0, 0, 0x90, 0xe8, 0, 0, 0, 0}, []reloc{i386Reloc(3, 1, elf.R_386_TLS_GD, 0), i386Reloc(9, 3, elf.R_386_PLT32, -4)}, "resolver call"},
+		{"GD into another register", []byte{0x8d, 0x8b, 0, 0, 0, 0, 0xe8, 0, 0, 0, 0}, []reloc{i386Reloc(2, 1, elf.R_386_TLS_GD, 0), i386Reloc(7, 3, elf.R_386_PLT32, -4)}, "GD/LD TLS LEA"},
+		{"TLSDESC MOV", []byte{0x8b, 0x83, 0, 0, 0, 0}, []reloc{i386Reloc(2, 1, elf.R_386_TLS_GOTDESC, 0)}, "TLSDESC LEA"},
+		{"TLSDESC call form", []byte{0xff, 0x13}, []reloc{i386Reloc(0, 1, elf.R_386_TLS_DESC_CALL, 0)}, "CALL *(%eax)"},
+		{"dtpoff of non-TLS", []byte{0, 0, 0, 0}, []reloc{i386Reloc(0, 3, elf.R_386_TLS_LDO_32, 0)}, "local-dynamic TLS offset"},
+	} {
+		m := i386TLSImage(tc.text, tc.relocs)
+		if err := (&Plan{Namespace: "t_"}).lowerDynamicTLS(m); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
 	}
 }

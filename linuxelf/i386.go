@@ -2,6 +2,7 @@ package linuxelf
 
 import (
 	"debug/elf"
+	"encoding/binary"
 	"fmt"
 	"sort"
 	"strings"
@@ -198,5 +199,69 @@ func (p *Plan) bindI386(images []*image, index map[string]string) error {
 		}
 		dropTextLabels(m)
 	}
+	return nil
+}
+
+// i386LEAOperand reports whether the four bytes at off are the displacement
+// of LEA disp32(%base), %eax (8D, mod 10, reg EAX, r/m a base other than
+// ESP), or of LEA disp32(,%index,1), %eax (8D 04, SIB with no base), the
+// forms GCC emits for @tlsgd, @tlsldm and @tlsdesc against the GOT pointer.
+func i386LEAOperand(data []byte, off uint64) bool {
+	if off < 2 || off+4 > uint64(len(data)) {
+		return false
+	}
+	if data[off-2] == 0x8d && data[off-1]&0xf8 == 0x80 && data[off-1] != 0x84 {
+		return true
+	}
+	return off >= 3 && data[off-3] == 0x8d && data[off-2] == 0x04 && data[off-1]&0xc7 == 0x05
+}
+
+// validateI386TLSCall checks GNU GD/LD: the LEA of the tls_index into EAX,
+// then at once a call to ___tls_get_addr, direct (E8, PLT32 or PC32) or
+// through the GOT as -fno-plt emits it (FF 93, GOT32X or GOT32). The resolver
+// takes its argument in EAX and may clobber the C caller-saved registers.
+func validateI386TLSCall(s *section, address, call reloc, symbols []symbol, resolver string) error {
+	if address.add != 0 || !i386LEAOperand(s.data, address.off) {
+		return fmt.Errorf("unsupported i386 GD/LD TLS LEA in %s at %#x", s.name, address.off)
+	}
+	t := elf.R_386(call.typ)
+	direct := (t == elf.R_386_PLT32 || t == elf.R_386_PC32) && call.off == address.off+5 && s.data[call.off-1] == 0xe8 && call.add == -4
+	got := (t == elf.R_386_GOT32X || t == elf.R_386_GOT32) && call.off == address.off+6 && s.data[call.off-2] == 0xff && s.data[call.off-1]&0xf8 == 0x90 && s.data[call.off-1] != 0x94 && call.add == 0
+	if !direct && !got || symbols[call.sym].name != resolver || call.off+4 > uint64(len(s.data)) {
+		return fmt.Errorf("unsupported i386 GD/LD TLS resolver call in %s at %#x; requires call ___tls_get_addr right after the LEA", s.name, call.off)
+	}
+	return nil
+}
+
+// validateI386TLSLEA checks the GNU2 LEA x@tlsdesc(%base), %eax.
+func validateI386TLSLEA(s *section, r reloc) error {
+	if r.add != 0 || !i386LEAOperand(s.data, r.off) {
+		return fmt.Errorf("unsupported i386 TLSDESC LEA in %s at %#x", s.name, r.off)
+	}
+	return nil
+}
+
+// validateI386TLSDescriptorCall checks the GNU2 marker on CALL *(%eax).
+func validateI386TLSDescriptorCall(s *section, r reloc, symbols []symbol) error {
+	sym := symbols[r.sym]
+	if r.add != 0 || r.off+2 > uint64(len(s.data)) || s.data[r.off] != 0xff || s.data[r.off+1] != 0x10 {
+		return fmt.Errorf("unsupported i386 TLSDESC call in %s at %#x; requires CALL *(%%eax)", s.name, r.off)
+	}
+	if !amd64TLSModuleBase(sym) && (sym.sect == 0 || elf.ST_TYPE(sym.info) != elf.STT_TLS) {
+		return fmt.Errorf("i386 TLSDESC call target is not local image TLS")
+	}
+	return nil
+}
+
+// foldI386TLSOffset writes x@dtpoff, the offset of x in this image's TLS
+// block, which LD and GNU2 local-dynamic code add to the block base.
+func foldI386TLSOffset(s *section, r reloc, symbols []symbol, offsets map[uint16]uint64, size uint64) error {
+	sym := symbols[r.sym]
+	base, ok := offsets[sym.sect]
+	value := int64(base+sym.value) + r.add
+	if !ok || elf.ST_TYPE(sym.info) != elf.STT_TLS || value < 0 || uint64(value) >= size || r.off+4 > uint64(len(s.data)) {
+		return fmt.Errorf("invalid i386 local-dynamic TLS offset in %s at %#x", s.name, r.off)
+	}
+	binary.LittleEndian.PutUint32(s.data[r.off:], uint32(value))
 	return nil
 }

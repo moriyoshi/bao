@@ -488,7 +488,13 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 			case "__cxa_thread_atexit_impl", "__cxa_thread_atexit":
 				s.name = p.Runtime("tls_atexit")
 			case "__tls_get_addr":
-				if main.effectiveMachine() != elf.EM_AARCH64 {
+				// i386's two-underscore form takes its argument on the stack
+				// (the Sun dialect), whose relocations stay rejected.
+				if main.effectiveMachine() != elf.EM_AARCH64 && main.effectiveMachine() != elf.EM_386 {
+					s.name = p.tlsResolver(main)
+				}
+			case "___tls_get_addr":
+				if main.effectiveMachine() == elf.EM_386 {
 					s.name = p.tlsResolver(main)
 				}
 			case "__dso_handle":
@@ -888,7 +894,7 @@ func (p *Plan) lowerTLS(m *image) error {
 // runs before native code, writes each pointer before any thread copies it.
 // A pointer to TLS would need a per-thread value, so it is rejected.
 func moveTemplateRelocs(m *image, offsets map[uint16]uint64, template uint16) error {
-	abs := map[elf.Machine]uint32{elf.EM_AARCH64: uint32(elf.R_AARCH64_ABS64), elf.EM_X86_64: uint32(elf.R_X86_64_64), elf.EM_LOONGARCH: uint32(elf.R_LARCH_64), elf.EM_PPC64: uint32(elf.R_PPC64_ADDR64)}[m.effectiveMachine()]
+	abs := uint32(m.absReloc())
 	for si := range m.sections {
 		base, ok := offsets[uint16(si)]
 		if !ok {

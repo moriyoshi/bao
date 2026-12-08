@@ -67,7 +67,8 @@ profile. Today `build -target linux/386 -sysroot /usr/i686-linux-gnu` accepts
 PIC ELF32 objects and archives, including C++ that throws and catches
 exceptions, with these limits:
 
-- Native thread-local storage, [shared-object input](#shared-objects) and
+- Native thread-local storage is accepted as described in
+  [386 TLS](#386-tls). [Shared-object input](#shared-objects) and
   `-linux-static-tls` are rejected.
 - Typed bindings are rejected; call exports through PureGo, for example with
   `purego.SyscallN` on a `SymbolAddrN` accessor.
@@ -212,12 +213,29 @@ models; AVX-512 preservation is unverified. Initial/local exec TLS (`R_X86_64_GO
 is rejected: it assumes the image's TLS sits at a fixed offset from the
 thread pointer, which Bao's per-thread blocks cannot provide.
 
+### 386 TLS
+
+linux/386 accepts GNU general and local dynamic TLS, whose code calls
+`___tls_get_addr` with its argument in EAX, including the `-fno-plt` form
+`call *___tls_get_addr@GOT(%ebx)`, and GNU2 TLSDESC (`-mtls-dialect=gnu2`),
+including local-dynamic `_TLS_MODULE_BASE_` sequences. The `@tlsgd`,
+`@tlsldm` or `@tlsdesc` operand of each LEA becomes a GOT-relative reference
+to a private descriptor, so the compiler's instructions stay unchanged, and a
+GD or LD LEA must be followed at once by its call. TLSDESC calls enter a Bao
+thunk that keeps the amd64 contract: on a [lookup table](#tls-lookup) hit it
+saves ECX, EDX and ESI and clobbers only the flags; otherwise it preserves the
+other general registers, flags, x87/MXCSR and XSAVE vector state while the C
+lookup runs. Initial and local exec TLS, and the Sun dialect (`__tls_get_addr`
+with its argument on the stack, `R_386_TLS_GD_32` and similar), are rejected.
+This has run only under QEMU, with SSE-only (`qemu32`) and AVX2 (`max`) CPU
+models; AVX-512 preservation is unverified.
+
 ### TLS lookup
 
 Each thread's native TLS block is allocated on its first TLS access. Bao then
 records it in a process-wide table indexed by a hash of the thread pointer. A
 TLS access that finds the calling thread's entry costs a few loads, with no
-call and no `pthread_getspecific`. On arm64 and amd64 the TLSDESC thunk then
+call and no `pthread_getspecific`. On arm64, amd64 and 386 the TLSDESC thunk then
 saves three scratch registers instead of the full register and vector state.
 Threads whose hashes collide share a table slot and take the slower path in
 turn; that is still correct, only slower. Entries are removed when a thread's
