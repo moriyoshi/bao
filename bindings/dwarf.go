@@ -108,8 +108,8 @@ func objectDWARF(input []byte, wanted map[string]bool) (*dwarf.Data, map[string]
 			return nil, nil, err
 		}
 		defer f.Close()
-		if f.Type != elf.ET_REL || f.Class != elf.ELFCLASS64 {
-			return nil, nil, fmt.Errorf("requires an ELF64 relocatable object")
+		if f.Type != elf.ET_REL || f.Class != elf.ELFCLASS64 && !(f.Class == elf.ELFCLASS32 && f.Machine == elf.EM_386) {
+			return nil, nil, fmt.Errorf("requires an ELF64 (or i386 ELF32) relocatable object")
 		}
 		syms, err := f.Symbols()
 		if err != nil {
@@ -179,6 +179,9 @@ type dwarfNode struct {
 type dwarfTree struct {
 	nodes     map[dwarf.Offset]*dwarfNode
 	functions []*dwarfNode
+	// ptr is the native pointer width in bytes: the compile units' address
+	// size, 4 for i386 and 8 for the 64-bit targets.
+	ptr int64
 }
 
 func readDwarfTree(data *dwarf.Data) (*dwarfTree, error) {
@@ -208,6 +211,11 @@ func readDwarfTree(data *dwarf.Data) (*dwarfTree, error) {
 		}
 		if entry.Tag == dwarf.TagCompileUnit || entry.Tag == dwarf.TagPartialUnit {
 			node.unit = &dwarfUnit{language: integer(entry.Val(dwarf.AttrLanguage))}
+			size := int64(reader.AddressSize())
+			if size != 4 && size != 8 || t.ptr != 0 && t.ptr != size {
+				return nil, fmt.Errorf("unsupported or mixed DWARF address size %d", size)
+			}
+			t.ptr = size
 		}
 		if node.unit == nil {
 			node.unit = &dwarfUnit{}
@@ -498,6 +506,22 @@ func (t *dwarfTree) signature(node *dwarfNode) (Function, error) {
 	return f, nil
 }
 
+// pointerSize is the native pointer width, 8 unless a compile unit said 4.
+func (t *dwarfTree) pointerSize() int64 {
+	if t.ptr == 0 {
+		return 8
+	}
+	return t.ptr
+}
+
+// unsignedWord is the unsigned integer type as wide as a pointer.
+func (t *dwarfTree) unsignedWord() string {
+	if t.pointerSize() == 4 {
+		return "uint32"
+	}
+	return "uint64"
+}
+
 func sameScalar(a, b string) bool {
 	return a == b || a == "uintptr" && b == "uint64" || b == "uintptr" && a == "uint64"
 }
@@ -520,12 +544,12 @@ func (t *dwarfTree) scalarReference(value any, result bool, active map[dwarf.Off
 		if err != nil {
 			return "", err
 		}
-		if (name == "uintptr_t" || name == "size_t" || name == "usize") && underlying == "uint64" {
+		if (name == "uintptr_t" || name == "size_t" || name == "usize") && underlying == t.unsignedWord() {
 			return "uintptr", nil
 		}
 		return underlying, nil
 	case dwarf.TagPointerType, dwarf.TagReferenceType, dwarf.TagRvalueReferenceType:
-		if size := n.entry.Val(dwarf.AttrByteSize); size != nil && integer(size) != 8 {
+		if size := n.entry.Val(dwarf.AttrByteSize); size != nil && integer(size) != t.pointerSize() {
 			return "", fmt.Errorf("non-native-width pointer/reference")
 		}
 		if cls := n.entry.Val(dwarf.AttrAddrClass); cls != nil && integer(cls) != 0 {
@@ -554,7 +578,7 @@ func (t *dwarfTree) scalarReference(value any, result bool, active map[dwarf.Off
 				return "float64", nil
 			}
 		case 1:
-			if size == 8 {
+			if size == t.pointerSize() {
 				return "uintptr", nil
 			}
 		}

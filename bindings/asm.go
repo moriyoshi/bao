@@ -25,6 +25,21 @@ func width(t string) int {
 func floating(t string) bool { return t == "float32" || t == "float64" }
 
 func layout(target string, params []string) ([]location, int, error) {
+	if target == "linux/386" {
+		// cdecl: every argument on the stack in 4-byte slots; 64-bit integers
+		// and doubles take two, with no extra alignment.
+		var out []location
+		stack := 0
+		for _, t := range params {
+			size := 4
+			if t == "int64" || t == "uint64" || t == "float64" {
+				size = 8
+			}
+			out = append(out, location{offset: stack, size: size})
+			stack += size
+		}
+		return out, stack, nil
+	}
 	ints, floats, stack := 0, 0, 0
 	var out []location
 	for i, t := range params {
@@ -105,6 +120,9 @@ func layout(target string, params []string) ([]location, int, error) {
 }
 
 func accessor(arch, name, symbol string) string {
+	if arch == "386" {
+		return fmt.Sprintf("\nTEXT ·%s(SB),NOSPLIT,$0-4\n MOVL $%s(SB),AX\n MOVL AX,ret+0(FP)\n RET\n", name, symbol)
+	}
 	move, reg := "MOVD", "R0"
 	switch arch {
 	case "amd64":
@@ -129,6 +147,58 @@ func callAssembly(target, symbol string, f Function) (string, error) {
 	p("\nTEXT %s(SB),NOSPLIT|NOFRAME,$0-0", symbol)
 	arch := strings.Split(target, "/")[1]
 	switch arch {
+	case "386":
+		// runtime.asmcgocall calls this with the cdecl frame argument at
+		// 4(SP), on the g0 stack, and expects EBX, ESI, EDI and EBP back.
+		// The frame is {fn uintptr; pad; result uint64; args [32]uint64}.
+		// ESI keeps the frame and EBP the entry stack across the C call, so a
+		// callee that pops its own arguments cannot skew the stack.
+		p(" MOVL 4(SP),AX")
+		p(" PUSHL BP")
+		p(" MOVL SP,BP")
+		p(" PUSHL SI")
+		p(" MOVL AX,SI")
+		p(" SUBL $%d,SP", align(spill, 16)+16)
+		p(" ANDL $~15,SP")
+		for i, l := range loc {
+			src := 16 + 8*i
+			switch f.Params[i] {
+			case "int8":
+				p(" MOVBLSX %d(SI),AX", src)
+			case "uint8":
+				p(" MOVBLZX %d(SI),AX", src)
+			case "int16":
+				p(" MOVWLSX %d(SI),AX", src)
+			case "uint16":
+				p(" MOVWLZX %d(SI),AX", src)
+			default:
+				p(" MOVL %d(SI),AX", src)
+			}
+			p(" MOVL AX,%d(SP)", l.offset)
+			if l.size == 8 {
+				p(" MOVL %d(SI),AX", src+4)
+				p(" MOVL AX,%d(SP)", l.offset+4)
+			}
+		}
+		p(" MOVL 0(SI),CX")
+		p(" CALL CX")
+		switch f.Result {
+		case "", "void":
+		case "float64":
+			// Pop ST0 so the x87 stack stays empty, as the C ABI requires.
+			p(" FMOVDP F0,8(SI)")
+		case "float32":
+			p(" FMOVFP F0,8(SI)")
+		case "int64", "uint64":
+			p(" MOVL AX,8(SI)")
+			p(" MOVL DX,12(SI)")
+		default:
+			p(" MOVL AX,8(SI)")
+		}
+		p(" LEAL -4(BP),SP")
+		p(" POPL SI")
+		p(" POPL BP")
+		p(" RET")
 	case "amd64":
 		save := align(spill, 8)
 		size := align(save+8, 16) + 8

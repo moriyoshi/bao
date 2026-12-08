@@ -70,8 +70,8 @@ exceptions, with these limits:
 - Native thread-local storage is accepted as described in
   [386 TLS](#386-tls). [Shared-object input](#shared-objects) and
   `-linux-static-tls` are rejected.
-- Typed bindings are rejected; call exports through PureGo, for example with
-  `purego.SyscallN` on a `SymbolAddrN` accessor.
+- Typed bindings use the cdecl adapters described below. PureGo runtime
+  registration also works.
 - Code must be PIC (`-fPIC`): an absolute reference to an import from code is
   rejected, as is a GOT reference without a base register.
 
@@ -82,9 +82,25 @@ and GOT and PLT references to imports against the executable's GOT. Go rewrites
 a GOT load of a symbol it defines only for `movl` and `pushl`, so Bao points
 each GOT load of an image symbol, such as `call *f@GOT(%ebx)` from
 `-fno-plt`, at a private cell that holds the symbol's address. Each image keeps
-its own `__x86.get_pc_thunk.*` helpers. The checked environment is GCC 14.2.0,
-glibc 2.41 and binutils 2.44 cross tools on an arm64 host, with a
-`CGO_ENABLED=0 GOARCH=386` consumer run under QEMU 10.0.13.
+its own `__x86.get_pc_thunk.*` helpers.
+
+Typed bindings (`-bindings dwarf` or a signature file) work on linux/386.
+DWARF inference reads i386 objects, whose `uintptr_t` and `size_t` are 4
+bytes. Each generated adapter runs on the system stack through
+`runtime.cgocall`. It copies the arguments to a 16-byte-aligned cdecl frame,
+sign- or zero-extending 8- and 16-bit values to 4 bytes and giving 64-bit
+integers and doubles two slots. It returns integers from EAX, or EDX:EAX for
+64-bit results. A `float` or `double` result is stored with a popping store,
+so the x87 stack stays empty, as the C ABI requires. The bundled bootstrap
+adds purego v0.11.3's 386 fakecgo assembly, where linux/386 is a Tier 2
+platform. The `_cgo_init` and syscall hook slots are 8-byte DUPOK symbols
+there, twice the 4-byte runtime and `runtime/cgo` definitions.
+
+The checked environment is GCC 14.2.0, glibc 2.41 and binutils 2.44 cross
+tools on an arm64 host, with `GOARCH=386` consumers run under QEMU 10.0.13.
+These are `CGO_ENABLED=0` consumers, and, with typed bindings, cgo-enabled
+consumers both without and with the application's own cgo dependency, linked
+with `-linkmode=internal`.
 
 ## Imports and symbol versions
 
