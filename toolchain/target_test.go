@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -72,5 +73,28 @@ func TestDetectBigObjObject(t *testing.T) {
 	binary.LittleEndian.PutUint16(big[6:], 0x8664)
 	if _, err := detectObject(big); err == nil || !strings.Contains(err.Error(), "bigobj COFF objects are not translated") {
 		t.Fatalf("detectObject = %v", err)
+	}
+}
+
+func TestDetectI386ELF32(t *testing.T) {
+	b := make([]byte, 52)
+	copy(b, []byte{0x7f, 'E', 'L', 'F', 1, 1, 1})
+	binary.LittleEndian.PutUint16(b[16:], 1)  // ET_REL
+	binary.LittleEndian.PutUint16(b[18:], 3)  // EM_386
+	binary.LittleEndian.PutUint32(b[20:], 1)  // EV_CURRENT
+	binary.LittleEndian.PutUint16(b[40:], 52) // e_ehsize
+	binary.LittleEndian.PutUint16(b[46:], 40) // e_shentsize
+	path := filepath.Join(t.TempDir(), "i386.o")
+	os.WriteFile(path, b, 0o644)
+	if target, archive, err := Detect(path); err != nil || archive || target.Name != "linux/386" || target.RustTriple != "i686-unknown-linux-gnu" {
+		t.Fatalf("i386 ELF target detection: %+v %v %v", target, archive, err)
+	}
+	b[4] = 2 // an ELF64 header claiming EM_386 is not i386
+	os.WriteFile(path, append(b, make([]byte, 12)...), 0o644)
+	if target, _, err := Detect(path); err == nil {
+		t.Fatalf("ELF64 EM_386 accepted as %s", target.Name)
+	}
+	if DefaultLinker(Target{Name: "linux/386"}) != "i686-linux-gnu-ld" && runtime.GOARCH != "386" {
+		t.Fatal("linux/386 cross linker")
 	}
 }

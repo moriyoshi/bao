@@ -63,7 +63,7 @@ func build(ctx context.Context, root, target string) error {
 		compiler = "gcc"
 		flags = []string{"-O2", "-fPIC", "-fno-omit-frame-pointer", "-mno-outline-atomics", "-c"}
 		outputs = []string{"tls.o", "thunk.o"}
-		triples := map[string]string{"linux/amd64": "x86_64-linux-gnu", "linux/arm64": "aarch64-linux-gnu", "linux/loong64": "loongarch64-linux-gnu", "linux/ppc64le": "powerpc64le-linux-gnu"}
+		triples := map[string]string{"linux/amd64": "x86_64-linux-gnu", "linux/arm64": "aarch64-linux-gnu", "linux/loong64": "loongarch64-linux-gnu", "linux/ppc64le": "powerpc64le-linux-gnu", "linux/386": "i686-linux-gnu"}
 		triple, ok := triples[target]
 		if !ok {
 			return fmt.Errorf("unsupported target %s", target)

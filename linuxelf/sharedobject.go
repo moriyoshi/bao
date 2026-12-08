@@ -778,12 +778,12 @@ func lowerImageTLS(m *image, offsets map[uint16]uint64, size uint64, thunk func(
 			base, ok := offsets[sym.sect]
 			word := r.off
 			if r.typ == relocImageTLSDescriptor {
-				word += 8
+				word += m.ptrSize()
 			}
-			if !ok || r.add < 0 || base+sym.value+uint64(r.add) >= size || word+8 > uint64(len(s.data)) {
+			if !ok || r.add < 0 || base+sym.value+uint64(r.add) >= size || word+m.ptrSize() > uint64(len(s.data)) {
 				return 0, fmt.Errorf("shared-object TLS slot at %#x is outside the TLS template", r.off)
 			}
-			binary.LittleEndian.PutUint64(s.data[word:], base+sym.value+uint64(r.add))
+			m.putPtr(s.data[word:], base+sym.value+uint64(r.add))
 			if r.typ == relocImageTLSDescriptor {
 				out = append(out, reloc{off: r.off, sym: thunk(), typ: soArches[m.effectiveMachine()].abs})
 				descriptor(m, uint16(si), r.off)

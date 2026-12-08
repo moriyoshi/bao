@@ -212,7 +212,7 @@ func darwinSource(p *translate.TLSProbe, pkg string, symbols, unresolved []strin
 	// Per-entry native addresses live in assembler tables walked by one loop
 	// each in init; see writeAddressTable.
 	addressTable := func(name string, symbols []string) {
-		writeAddressTable(&asm, name, symbols)
+		writeAddressTable(&asm, name, symbols, 8)
 		accessor(name, name+"<>")
 	}
 	if p.Dylib == nil || p.Dylib.Attached {
