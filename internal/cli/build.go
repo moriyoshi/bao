@@ -210,6 +210,9 @@ func generateNative(o nativeFlags, target toolchain.Target, input, output string
 		d.sysroot = o.sysroot
 	}
 	err := generateWithBindings(o, target, input, output, stdout, stderr)
+	if err == nil {
+		err = checkFindfunc(target.Name, output)
+	}
 	return d.finish(err, output)
 }
 

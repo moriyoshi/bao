@@ -262,7 +262,9 @@ func (d *diagnosticSession) finish(err error, output string) error {
 	}
 	if err != nil {
 		d.classify(err)
-		d.skip("functions", "generation failed; no objects to measure")
+		if !errors.As(err, new(*findfuncError)) {
+			d.skip("functions", "generation failed; no objects to measure")
+		}
 		d.skip("libraries", "generation failed; no package to read")
 		d.skip("ordinals", "generation failed; no package to read")
 		d.skip("generated-symbols", "generation failed; no objects to read")
@@ -327,7 +329,13 @@ func (d *diagnosticSession) classify(err error) {
 	var windows *pecoff.ImportError
 	var linux *linuxelf.UnresolvedError
 	var darwin *translate.UnresolvedError
+	var findfunc *findfuncError
 	switch {
+	case errors.As(err, &findfunc):
+		v, l := findfunc.density.count, findfuncMaxPerBucket
+		d.stage("functions", "FAIL", findfunc.detail(), &v, &l)
+		d.finding(findingFindfunc, "FAIL", "functions", findfunc.detail(), findfunc.density.entries...)
+		return
 	case errors.As(err, &windows):
 		names, bare = windows.Undefined, windows.Bare
 	case errors.As(err, &linux):
@@ -457,7 +465,15 @@ func (d *diagnosticSession) analyzeOutput(output string) {
 		d.traceRelocations(data, filepath.Base(path))
 	}
 	d.traceTranslation()
-	d.checkDensity(functions)
+	if density, ok, err := packageFindfuncDensity(d.target.Name, output); err != nil {
+		d.skip("functions", err.Error())
+	} else if ok {
+		// Generation already failed above the limit, so this reports headroom.
+		v, l := density.count, findfuncMaxPerBucket
+		d.stage("functions", "OK", fmt.Sprintf("most functions starting within %d bytes: %d / %d (headroom %d)", findfuncLastSubStart, v, l, l-v), &v, &l)
+	} else {
+		d.checkDensity(functions)
+	}
 	d.checkCappedAlignments(output)
 	libraries := generatedLibraries(output)
 	if len(libraries) == 0 {
