@@ -409,9 +409,14 @@ func emitBootstrap(out, pkg, goos, arch string) error {
 	if err = os.WriteFile(filepath.Join(out, "bao_bootstrap_hooks_"+goos+"_"+arch+".s"), []byte(asm), 0644); err != nil {
 		return err
 	}
+	for name, data := range hookSlotFiles(goos, arch, pkg) {
+		if err = os.WriteFile(filepath.Join(out, name), []byte(data), 0644); err != nil {
+			return err
+		}
+	}
 	b, _ := bootstrap.ReadFile("bootstrap/provenance.json")
 	if err = os.WriteFile(filepath.Join(out, "bao-bootstrap-provenance.json"), b, 0644); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(out, "NOTICE-BAO-BOOTSTRAP.txt"), []byte("This package includes adapted runtime bootstrap sources from github.com/ebitengine/purego v0.11.3/internal/fakecgo.\nOriginal Ebitengine Apache-2.0 and Go Authors BSD notices are retained in each source file.\nApache terms are in LICENSE-PUREGO.txt. Go-derived source notices refer to LICENSE-GO.txt.\nBao changes: package declaration renamed so the bootstrap is bundled in this generated package; !cgo build constraints removed; static runtime hook definitions replaced by declarations; crosscall2 assembly kept only when cgo is disabled.\nFixed-signature call adapters and the bao_bootstrap_hooks sources are authored by Bao under Apache-2.0.\nWhen runtime/cgo is not linked, this bootstrap installs process-wide Go runtime hooks from runtime._cgo_init; when it is linked, runtime/cgo provides them. Use one bundled bootstrap per executable and do not combine it with purego bootstrap providers.\n"), 0644)
+	return os.WriteFile(filepath.Join(out, "NOTICE-BAO-BOOTSTRAP.txt"), []byte("This package includes adapted runtime bootstrap sources from github.com/ebitengine/purego v0.11.3/internal/fakecgo.\nOriginal Ebitengine Apache-2.0 and Go Authors BSD notices are retained in each source file.\nApache terms are in LICENSE-PUREGO.txt. Go-derived source notices refer to LICENSE-GO.txt.\nBao changes: package declaration renamed so the bootstrap is bundled in this generated package; !cgo build constraints removed; static runtime hook definitions replaced by declarations; crosscall2 assembly kept only when cgo is disabled.\nFixed-signature call adapters and the bao_bootstrap_hooks sources are authored by Bao under Apache-2.0.\nWhen runtime/cgo is not linked, this bootstrap installs process-wide Go runtime hooks from runtime._cgo_init; when it is linked, runtime/cgo provides them. With Go 1.27 or later and cgo enabled, the package always links runtime/cgo. Use one bundled bootstrap per executable and do not combine it with purego bootstrap providers.\n"), 0644)
 }
