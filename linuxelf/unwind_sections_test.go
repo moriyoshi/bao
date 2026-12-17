@@ -14,9 +14,11 @@ func TestTwoUnwindSectionsInOneObject(t *testing.T) {
 	machines := map[string]struct {
 		machine elf.Machine
 		ret     []byte
+		ra      byte
+		pcrel   elf.R_AARCH64
 	}{
-		"amd64": {elf.EM_X86_64, []byte{0xc3}},
-		"arm64": {elf.EM_AARCH64, []byte{0xc0, 0x03, 0x5f, 0xd6}},
+		"amd64": {elf.EM_X86_64, []byte{0xc3}, 16, elf.R_AARCH64(elf.R_X86_64_PC32)},
+		"arm64": {elf.EM_AARCH64, []byte{0xc0, 0x03, 0x5f, 0xd6}, 30, elf.R_AARCH64_PREL32},
 	}
 	host, ok := machines[runtime.GOARCH]
 	if runtime.GOOS != "linux" || !ok {
@@ -25,8 +27,10 @@ func TestTwoUnwindSectionsInOneObject(t *testing.T) {
 	if err := ValidateSysrootTarget("/", runtime.GOARCH); err != nil {
 		t.Skipf("host sysroot: %v", err)
 	}
-	// One 12-byte record and no terminator; translation appends one.
-	frames := func() []byte { return []byte{8, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0} }
+	// A CIE and an FDE for answer, and no terminator; translation appends
+	// one. A table without an FDE for kept code would be dropped.
+	frames := testFrames(host.ra, uint64(len(host.ret)))
+	fde := []reloc{{off: testFDEPCBegin, sym: 1, typ: host.pcrel}}
 	first := elf.SHT_PROGBITS
 	if host.machine == elf.EM_X86_64 {
 		first = elf.SectionType(0x70000001) // SHT_X86_64_UNWIND
@@ -34,8 +38,8 @@ func TestTwoUnwindSectionsInOneObject(t *testing.T) {
 	m := &image{machine: host.machine, sections: []section{
 		{},
 		{name: ".text", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_EXECINSTR, align: 4, size: uint64(len(host.ret)), data: host.ret},
-		{name: ".eh_frame", typ: first, flags: elf.SHF_ALLOC, align: 8, size: 12, data: frames()},
-		{name: ".eh_frame", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC, align: 8, size: 12, data: frames()},
+		{name: ".eh_frame", typ: first, flags: elf.SHF_ALLOC, align: 8, size: uint64(len(frames)), data: frames, relocs: fde},
+		{name: ".eh_frame", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC, align: 8, size: uint64(len(frames)), data: frames, relocs: fde},
 	}, symbols: []symbol{{}, {name: "answer", info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_FUNC), sect: 1, size: uint64(len(host.ret))}}}
 	b, err := m.encode()
 	if err != nil {
