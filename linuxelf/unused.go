@@ -198,14 +198,42 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 		}
 		count++
 		size += s.size
-		*s = section{name: fmt.Sprintf(".bao.unused.%d", i), typ: elf.SHT_PROGBITS, align: 1, unused: true}
-		for j := range m.symbols {
-			if m.symbols[j].sect == uint32(i) {
-				m.symbols[j] = symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: uint32(i)}
-			}
-		}
+		discardSection(m, uint32(i))
 	}
 	return count, size
+}
+
+// discardSection empties section i, with its relocations, into a placeholder
+// that encode writes as an empty section and reduceSections may remove.
+// Symbols defined in it become null section symbols, so symbol indices stay
+// valid.
+func discardSection(m *image, i uint32) {
+	m.sections[i] = section{name: fmt.Sprintf(".bao.unused.%d", i), typ: elf.SHT_PROGBITS, align: 1, unused: true}
+	for j := range m.symbols {
+		if m.symbols[j].sect == i {
+			m.symbols[j] = symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: i}
+		}
+	}
+}
+
+// dropPropertyNotes discards .note.gnu.property sections and returns how many
+// it discarded. Compilers write one for x86 CET (-fcf-protection, the default
+// of Ubuntu's gcc), AArch64 BTI and PAC (-mbranch-protection) and x86 ISA
+// levels. Go's ELF loader skips sections other than PROGBITS and NOBITS, so
+// with internal linking the note has no effect. An external linker ANDs the
+// feature bits of all inputs, and Go's own objects carry no note, so the
+// program never has these features either way. Code built for them still runs:
+// ENDBR64 and BTI are no-ops when the feature is off, and the PAC hint
+// instructions sign and check return addresses whenever the CPU supports them.
+func dropPropertyNotes(m *image) int {
+	n := 0
+	for i, s := range m.sections {
+		if s.typ == elf.SHT_NOTE && s.name == ".note.gnu.property" {
+			discardSection(m, uint32(i))
+			n++
+		}
+	}
+	return n
 }
 
 // parseFrameTable splits s into CIEs and FDEs and assigns each relocation to

@@ -9219,3 +9219,77 @@ are not merged and still fail with the counts. A merged `SHF_MERGE` string
 section is not deduplicated.
 
 Scratch: `.work/sections/`.
+
+## 2026-12-18: Discard `.note.gnu.property` in Linux inputs
+
+Problem. Finding 6 of the external hand-off: GCC on Ubuntu 24.04 amd64 builds
+with `-fcf-protection` by default and writes an allocated `SHT_NOTE` section
+`.note.gnu.property` declaring IBT and SHSTK. Bao refused it in the
+translation loop with `unsupported allocated section .note.gnu.property:
+SHT_NOTE`; only `-fcf-protection=none` worked. AArch64 code built with
+`-mbranch-protection` (BTI, PAC) writes the same section, and x86 assemblers
+can add ISA-level properties to it. The host GCC (Ubuntu 13.3.0 aarch64) does
+not enable branch protection by default, which is why the arm64 suites never
+met it.
+
+Decision. Discard the note. Go's ELF loader skips sections other than
+`PROGBITS` and `NOBITS` (`cmd/link/internal/loadelf/ldelf.go`, Go 1.26.11), so
+with internal linking the note has no effect. An external linker ANDs the
+feature bits of all inputs, and Go's objects carry no note, so the program
+never enables the features either way. The code still runs: `ENDBR64` and
+`BTI` are no-ops when the feature is off, and PAC instructions sign and check
+return addresses whenever the CPU supports them. Other allocated notes are
+still refused.
+
+Change. `dropPropertyNotes` (`linuxelf/unused.go`) discards every `SHT_NOTE`
+section named `.note.gnu.property` in the input image (including glue merged
+with a shared object) right after the plan is created, before unused sections
+are dropped, using a new `discardSection` helper that `dropUnusedSections` now
+shares. The plan and manifest record `property_notes_dropped`. Docs:
+`docs/linux.md` "Code and data".
+
+Tests. `TestGNUPropertyNoteDropped` translates a host-machine object with a
+property note and `endbr64; ret` or `bti c; ret`, checks the count and that no
+note reaches the translated object, and checks that an allocated `.note.other`
+is still refused. Negative control: with the `dropPropertyNotes` call removed
+the test fails with the hand-off's error.
+
+Verification (`.work/gnuprop/prop.sh <bao> <goroot> <out> <arch>`). Before:
+bao at aacafa8 (#59); after: this change; both built with Go 1.27.4,
+consumers Go 1.26.11. Inputs: the hand-off's `add` (`cet`), and `ind`, where
+`add` calls a static function through a volatile pointer, so the callee needs
+a landing pad and AArch64 signs `add`'s return address; `none` is `ind`
+without the note. Each is `bao build -bindings dwarf -symbol add`, then
+`go build` of a program printing `Add(2, 3)`.
+
+| Target, flags | Case | Before | After |
+| --- | --- | --- | --- |
+| linux/arm64 native, `-mbranch-protection=standard` (note: BTI, PAC) | cet | refused | prints 5 |
+| | ind | refused | prints 7; program has `bti c` x2, `paciasp`, `autiasp` |
+| linux/arm64 native, `-mbranch-protection=none` | none | prints 7 | prints 7 |
+| linux/amd64 under qemu-x86_64, `-fcf-protection=full` (note: IBT, SHSTK) | cet | refused | prints 5 |
+| | ind | refused | prints 7; program has 2 `endbr64` |
+| linux/amd64 under qemu-x86_64, `-fcf-protection=none` | none | prints 7 | prints 7 |
+
+No program has a property note (`readelf -n`). arm64: host GCC 13.3.0, GNU ld
+2.42, Linux 7.0.0, a CPU with `bti`, `paca` and `pacg`, so the PAC
+instructions ran with real keys and BTI was not enforced. amd64: in
+`bao-cpp-cross:20261108`, Debian GCC 14.2.0 (x86_64-linux-gnu) and
+qemu-x86_64 10.0.13, which does not model CET, so this shows only that the
+code runs with the note discarded.
+
+The `linux-arm64` CI job's suites, run without Bazel by
+`.work/unused/suites.sh` against this bao, all passed: 21 runs covering C++
+(g++, clang++), runtime and bindings on arm64, loong64, ppc64le and 386, and
+static on arm64, amd64, loong64, ppc64le and 386. No suite input has a property
+note (no manifest records `property_notes_dropped`), so they check only that
+the shared `discardSection` path did not change unused-section dropping.
+`go vet ./...` and `go test -count=1 ./...` passed with Go 1.26.11 and 1.27.4.
+
+Limits. Not run: native linux/amd64 hardware, with or without CET in the
+kernel; loong64, ppc64le and 386 with a property note (386 GCC writes one with
+`-fcf-protection`; the change is not machine-specific). The program has no
+shadow stack, indirect branch tracking, BTI guarded pages or load-time ISA
+check, as for any Go program.
+
+Scratch: `.work/gnuprop/`.

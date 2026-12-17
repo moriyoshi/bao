@@ -111,6 +111,9 @@ type Plan struct {
 	// MergedSections counts the sections combined with others of their kind
 	// to stay within SectionLimit; see reduceSections.
 	MergedSections int `json:"merged_sections,omitempty"`
+	// PropertyNotes counts the .note.gnu.property sections discarded; see
+	// dropPropertyNotes.
+	PropertyNotes int `json:"property_notes_dropped,omitempty"`
 	// ImportsAboveVersionCap lists, as NAME@OLDEST, the imports with no version
 	// at or below their -linux-max-symbol-version cap; they stay unversioned.
 	ImportsAboveVersionCap []string          `json:"linux_imports_above_version_cap,omitempty"`
@@ -451,6 +454,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 		return nil, err
 	}
 	p := &Plan{Arch: main.arch(), Status: "TRANSLATED: target link and execution require separate verification", Namespace: ns, InputSHA256: digest, Artifacts: map[string]string{}}
+	p.PropertyNotes = dropPropertyNotes(main)
 	if so != nil {
 		p.SharedObject = so.info
 	} else {
