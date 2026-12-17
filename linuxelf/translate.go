@@ -570,7 +570,10 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 				}
 				s.data = append(s.data, 0, 0, 0, 0)
 				s.size = uint64(len(s.data))
-				name := fmt.Sprintf("%sunwind_%d", p.Namespace, oi)
+				// One object can hold several .eh_frame sections, for
+				// example LLVM's SHT_X86_64_UNWIND one beside GCC's
+				// PROGBITS one after ld -r; each is a separate table.
+				name := fmt.Sprintf("%sunwind_%d_%d", p.Namespace, oi, si)
 				m.addSymbol(name, uint16(si), 0, s.size)
 				p.Unwind = append(p.Unwind, name)
 			}
