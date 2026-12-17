@@ -9020,3 +9020,102 @@ and ignores dead-code removal, which only lowers counts. Not run: Darwin,
 loong64, ppc64le, 386, amd64 consumers of a failing package.
 
 Scratch: `.work/findfunc/`.
+
+## 2026-12-17: Drop unused sections of a Linux relocatable input
+
+Problem. Finding 2 of the external hand-off (bao on a large Rust library,
+linux/amd64): Go's linker drops an unreferenced host-object section, but the
+`.eh_frame` table Bao registers is one symbol whose relocations reach every
+function, so nothing in a translated object was ever dropped. The hand-off's
+`unused.sh` (one used function and one unused 8 MiB function) gave a 10.1 MB
+program from one function per section, 1.65 MB only after
+`ld -r --gc-sections -u add` before Bao.
+
+Change. `linuxelf/unused.go` `dropUnusedSections` runs in
+`TranslateWithOptions` right after parsing a relocatable input, before TLS
+lowering, binding and table registration, so dropped code adds no imports,
+fixups or unwind entries. Roots: the sections defining the exports, the names
+Bao's runtime image references (its undefined globals) and a bundled
+`__register_frame`; `.init_array`, `.fini_array`, `.preinit_array`, `.ctors`,
+`.dtors`, `.init`, `.fini`; `SHF_GNU_RETAIN`; allocated sections of any type
+other than `PROGBITS` and `NOBITS` (left for the later checks to reject).
+Relocations from live sections mark their targets, by section index or, for an
+undefined reference, by the input's global definition of the name. Each
+`.eh_frame` is split into CIEs and FDEs; an FDE belongs to the section its
+`pc_begin` relocation names and becomes live with it, keeping its CIE and
+whatever either refers to (LSDA, personality). Dead FDEs are removed, CIE
+pointers recomputed, relocations and symbols in the table moved (AArch64 GCC
+puts `$d` mapping symbols there), and a table nothing else describes is dropped.
+A table that cannot be parsed, or that anything outside its own entries refers
+to, is kept whole. Dropped sections become empty non-allocated sections and the
+symbols in them null section symbols, so indices stay valid and Go's ELF loader
+neither loads them nor rejects a named symbol in an unloaded section. Shared-
+object inputs (and relocatable glue merged with one) are not collected:
+a delinked library resolved most references without relocations. The plan and
+bao-manifest.json record `unused_sections_dropped` and `unused_bytes_dropped`.
+There is no opt-out flag.
+
+The first version broke the `linux` and `bindings` suites on arm64 with
+`native symbol outside section: $d`: the rewritten table was shorter than
+the offsets of its mapping symbols. Fixed as above, with a unit test.
+
+Tests: `TestDropUnusedSections` (exports and a by-name call as roots,
+`.init_array` keeping a constructor, an LSDA dropped with its FDE, the
+rewritten table's size, CIE pointer, relocations and `$d` symbols, a by-name
+root keeping everything, a table referred to from code kept whole).
+`TestTwoUnwindSectionsInOneObject` now gives each table a real FDE for the
+exported function; a CIE-only table is dropped.
+
+Verification. Host: Linux 7.0.0 aarch64, Ubuntu GCC 13.3.0, GNU ld 2.42; bao
+built with Go 1.27.4 from `findfunc-density` (9cf16d2, before) and with this
+change; consumers Go 1.26.11 with `-ldflags="-s -w"`.
+
+The hand-off's `unused.sh` natively on linux/arm64 (no `-fcf-protection`;
+`.work/unused/unused.sh`), program bytes, all print 5:
+
+| Input | Before | After |
+| --- | --- | --- |
+| a. one function per section | 10,092,809 | 1,638,665 |
+| b. merged by an `ld -r` script | 10,092,809 | 10,092,809 |
+| c. `ld -r --gc-sections -u add` | 1,638,665 | 1,638,665 |
+| d. a without asynchronous unwind tables | 10,092,809 | 1,638,665 |
+
+On arm64 GCC still emits `.eh_frame` with `-fno-asynchronous-unwind-tables`, so
+d was not dropped before either, unlike the hand-off's amd64 run.
+
+linux/amd64 under qemu-x86_64 10.0.13 in `bao-cpp-cross:20261108` (rustc
+1.99.1, GNU ld 2.44; `.work/unused/rust/gc.sh`): a Rust staticlib whose
+`tiny_add` panics inside `catch_unwind`, plus `libgcc_eh.a`, combined by
+`ld -r --whole-archive`, then `bao translate`:
+
+| Combination | Sections | Before | After | Prints |
+| --- | --- | --- | --- | --- |
+| apart (no script) | 9,671 | 3,248,393 | 2,101,513 (5,470 sections, 636,712 bytes dropped) | `5 -1` at GOMAXPROCS 1 and 4 |
+| merged by the hand-off's script | 44 | 3,227,913 | 3,227,913 | `5 -1` |
+| `ld -r --gc-sections -u tiny_add` | 1,782 | 2,089,225 | 2,089,225 | `5 -1` |
+
+Bao's collection comes within 12 KiB of GNU ld's: kept text 255,309 against
+254,716 bytes, `.eh_frame` 23,844 against 23,656, `.gcc_except_table` equal;
+most of the rest is `.rodata` strings that ld merges (37,329 against 30,785).
+The caught panic shows that the rewritten tables unwind.
+
+The `linux-arm64` CI job's suites, run without Bazel by
+`.work/unused/suites.sh` (`go run ./cmd/bao-verify` with Go 1.26.11, the
+fixed bao, images `bao-ci-cpp`, `bao-ci-cpp-clang` and `bao-ci-cross` rebuilt
+from the current Dockerfiles), all passed: C++ with g++ and clang++ on arm64;
+`linux` runtime and `bindings` on arm64; `linux-cross` runtime, `bindings` and
+C++ with both compilers on loong64, ppc64le and 386; `static` on arm64,
+amd64, loong64, ppc64le and 386 (non-arm64 under the image's QEMU). The
+collection was exercised: the runtime suites' manifests dropped 9,004 to
+10,560 sections, the static suites 11,520 to 23,892, the bindings suites
+2,232 to 5,259 and the g++ C++ suites 28 to 30. The clang++ C++ fixtures are
+not built with function sections and dropped none. Native linux/amd64 (the
+`linux-amd64` job), Darwin and Windows suites were not run; Bazel was not run.
+`go vet ./...` and `go test -count=1 ./...` passed with Go 1.26.11 and 1.27.4.
+
+Limits. The section is the unit: merged text (the hand-off's IMBH script, or
+C without `-ffunction-sections`) keeps everything, as before. `__start_`/
+`__stop_` section references, which Bao does not resolve today, would not
+keep their sections. Bao does not merge duplicate strings as ld does.
+
+Scratch: `.work/unused/`.

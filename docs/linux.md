@@ -200,6 +200,25 @@ and visibility, as a final link allocates them. They come from assembler
 `.comm` directives, such as OpenSSL's hidden `OPENSSL_ia32cap_P`, or from C
 tentative definitions built with `-fcommon`.
 
+Translation drops the allocated sections of a relocatable input that nothing
+reaches, as `ld --gc-sections` does. Go's linker drops an unreferenced
+host-object section too, but the `.eh_frame` table Bao registers refers to every
+function, so it used to keep them all. The roots are the sections that define the
+exported symbols, the names Bao's runtime and Go's side call (such as a bundled
+`__register_frame`), `.init_array`, `.fini_array`, `.ctors`, `.dtors`, `.init`
+and `.fini`, `SHF_GNU_RETAIN` sections, and allocated sections of any type other
+than `PROGBITS` and `NOBITS`. A relocation from a kept section keeps its target.
+An FDE is kept with the code it describes and keeps its CIE, its LSDA in
+`.gcc_except_table` and its personality routine; the FDEs of dropped code are
+removed. When anything other than the table's own entries refers to an
+`.eh_frame` section, it is kept whole. The section is the unit, so only code
+built with `-ffunction-sections` (and data with `-fdata-sections`) and not
+merged by an `ld -r` script benefits; Rust emits separate sections by default.
+bao-manifest.json records the count and size as `unused_sections_dropped` and
+`unused_bytes_dropped`. Shared-object inputs (see [Shared objects](#shared-objects))
+keep every section, because a linked library resolved most references without
+relocations.
+
 Conditional and test-bit branches (`R_AARCH64_CONDBR19`,
 `R_AARCH64_TSTBR14`), which Go's linker does not apply, are resolved during
 translation when the target is in the same section; other targets fail

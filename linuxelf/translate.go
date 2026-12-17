@@ -103,6 +103,11 @@ type Plan struct {
 	Fixups               []Fixup           `json:"pointer_fixups"`
 	WeakZero             []string          `json:"unavailable_weak_symbols"`
 	CappedTextAlignments []CappedAlignment `json:"linux_capped_text_alignments,omitempty"`
+	// UnusedSections and UnusedBytes count the allocated sections of a
+	// relocatable input that nothing reaches from the exports, and their
+	// size; see dropUnusedSections.
+	UnusedSections int    `json:"unused_sections_dropped,omitempty"`
+	UnusedBytes    uint64 `json:"unused_bytes_dropped,omitempty"`
 	// ImportsAboveVersionCap lists, as NAME@OLDEST, the imports with no version
 	// at or below their -linux-max-symbol-version cap; they stay unversioned.
 	ImportsAboveVersionCap []string          `json:"linux_imports_above_version_cap,omitempty"`
@@ -444,6 +449,23 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 	p := &Plan{Arch: main.arch(), Status: "TRANSLATED: target link and execution require separate verification", Namespace: ns, InputSHA256: digest, Artifacts: map[string]string{}}
 	if so != nil {
 		p.SharedObject = so.info
+	} else {
+		// Go's linker drops an unreferenced host-object section, but the
+		// unwind table Bao registers refers to every function. Drop what
+		// the exports, Bao's runtime and a bundled __register_frame do not
+		// reach before anything is bound or registered. A delinked
+		// shared object resolved most references without relocations, so
+		// its sections are all kept.
+		roots := map[string]bool{"__register_frame": true}
+		for _, s := range exports {
+			roots[s] = true
+		}
+		for _, s := range helper.symbols {
+			if s.sect == 0 && s.name != "" && elf.ST_BIND(s.info) != elf.STB_LOCAL {
+				roots[s.name] = true
+			}
+		}
+		p.UnusedSections, p.UnusedBytes = dropUnusedSections(main, roots)
 	}
 	images := []*image{main, helper}
 	defined := map[string]bool{}
