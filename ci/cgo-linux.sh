@@ -17,8 +17,29 @@ mkdir "$work/app"
 printf 'module bao-bindings-check\n\ngo 1.26.0\n' > "$work/app/go.mod"
 cp testdata/bindings_consumer.go.tmpl "$work/app/main.go"
 cd "$work/app"
-# Without another cgo dependency runtime/cgo is not linked; default flags link internally.
-CGO_ENABLED=1 go build -o "$work/app-cgo-no-dependency" .
+# thunk EXE YES|NO: whether the bundled bootstrap's _cgo_init thunk was linked.
+thunk() {
+  if go tool nm "$1" | grep ' bao_cgo_init_thunk$' > /dev/null; then got=YES; else got=NO; fi
+  if [ "$got" != "$2" ]; then echo "$1: bao_cgo_init_thunk linked: $got, want $2" >&2; exit 1; fi
+}
+case $(go env GOVERSION) in
+go1.2[0-6] | go1.2[0-6].*) go127= ;;
+*) go127=1 ;;
+esac
+if [ -z "$go127" ]; then
+  # Without another cgo dependency runtime/cgo is not linked; default flags link internally.
+  CGO_ENABLED=1 go build -o "$work/app-cgo-no-dependency" .
+  thunk "$work/app-cgo-no-dependency" YES
+else
+  # From Go 1.27 the generated package links runtime/cgo whenever cgo is
+  # enabled, so Go's default external link must fail.
+  if CGO_ENABLED=1 go build -o "$work/app-cgo-not-produced" . > "$work/default-link-no-dependency.log" 2>&1; then
+    echo "cgo-enabled build unexpectedly linked with the default external linker" >&2
+    exit 1
+  fi
+  CGO_ENABLED=1 go build -ldflags=-linkmode=internal -o "$work/app-cgo-no-dependency" .
+  thunk "$work/app-cgo-no-dependency" NO
+fi
 GOMAXPROCS=1 "$work/app-cgo-no-dependency"
 GOMAXPROCS=4 "$work/app-cgo-no-dependency"
 mkdir "$work/app/cgodep"
@@ -41,7 +62,10 @@ if CGO_ENABLED=1 go build -o "$work/app-cgo-not-produced" . > "$work/default-lin
   exit 1
 fi
 CGO_ENABLED=1 go build -ldflags=-linkmode=internal -o "$work/app-cgo" .
+# Before Go 1.27 the thunk is linked and defers to runtime/cgo; from Go 1.27 runtime/cgo owns _cgo_init.
+thunk "$work/app-cgo" "$([ -z "$go127" ] && echo YES || echo NO)"
 GOMAXPROCS=1 "$work/app-cgo"
 GOMAXPROCS=4 "$work/app-cgo"
 CGO_ENABLED=0 go build -o "$work/app-nocgo" .
+thunk "$work/app-nocgo" YES
 GOMAXPROCS=1 "$work/app-nocgo"

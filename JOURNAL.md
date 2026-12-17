@@ -8771,3 +8771,106 @@ Not run: native i386 hardware, an lld-linked library, and libpython's
 extension modules.
 
 Scratch: `.work/w386-real/`.
+
+## 2026-12-17: Go 1.27 keeps the runtime's `_cgo_init` over Bao's DUPOK slots
+
+Problem. An external agent built a large Rust library into a Go program
+through Bao and left a hand-off (findings 1 to 6). Finding 1: with Go 1.27,
+generated packages stop at startup with `fatal error: cgocall unavailable`
+when runtime/cgo is not linked, and run without Bao's thunk when it is. The
+earlier entries at 4262 (the DUPOK slot design) and 6991 (Go 1.27.4 consumers
+fail at init, put down to an unsupported toolchain) recorded the symptom
+without the cause. The 4295 note that the DUPOK size rule "could change" is
+what happened.
+
+Cause. `(*loadState).addSym` in `cmd/link/internal/loader/loader.go`
+resolves duplicate named symbols:
+- Go 1.26.11: a new DUPOK symbol replaces the old one if it is larger,
+  whatever the old one is; an old DUPOK symbol beats a new non-DUPOK one.
+- Go 1.27.4 and 1.27.5: a new DUPOK symbol replaces the old one only if the
+  old one is DUPOK too, and a new non-DUPOK symbol replaces an old DUPOK one.
+  So a DUPOK symbol always loses to a non-DUPOK one, in either load order.
+The runtime's 8-byte `_cgo_init` and syscall's `cgo_libc_*` placeholders
+(BSS) and runtime/cgo's definitions (DATA) are not DUPOK. Two non-DUPOK
+symbols fall to the DATA/BSS rule, which is the same in both versions: DATA
+beats BSS, and DATA against DATA is a link error. No single definition can
+beat the BSS placeholder and also yield to runtime/cgo. ELF host-object
+definitions do not help: a weak one may only duplicate another host object,
+and against Go DATA the loader stops with "unexpected non-empty interior
+symbol", as recorded at 4256. When runtime/cgo is linked the thunk only
+stores runtime/cgo's own values and jumps to its `x_cgo_init`, so letting
+runtime/cgo win gives the same state.
+
+Decision. Build constraints choose the slot definitions (the user chose the
+third case's behavior over a runtime check or refusing Go 1.27 with cgo):
+- `!cgo` (`bao_bootstrap_hooks_nocgo_<goos>_<arch>.s`): plain `NOPTR` DATA
+  slots. runtime/cgo is not linked, and DATA beats the runtime's BSS under
+  both rules.
+- `cgo && !go1.27` (`bao_bootstrap_hooks_cgo_<goos>_<arch>.s`): today's
+  `DUPOK|NOPTR` slots, unchanged.
+- `cgo && go1.27` (`bao_bootstrap_hooks_cgo_go127_<goos>.go`): no slots, and
+  `import _ "runtime/cgo"`. The cost: on Go 1.27 every cgo-enabled build needs
+  `-ldflags=-linkmode=internal` (runtime/cgo plus a non-standard host object
+  selects external linking, which fails with `unwindAddresses: relocation
+  target ... not defined`) and a C compiler for runtime/cgo.
+The thunk stays in `bao_bootstrap_hooks_<goos>_<arch>.s`. The CLI hint, the
+NOTICE, README's consumer section and the docs/linux.md 386 note say this.
+Two bundled bootstraps already failed at link time, so plain DATA slots
+change nothing there. `bao verify` builds with cgo disabled and takes the
+`!cgo` path.
+
+Tests. `bindings/hooks_link_test.go` (`TestBootstrapHooksLinkAndRun`) emits
+the bootstrap, links a program with the host go command and runs it. It
+checks `_cgo_init`'s size and type and whether `bao_cgo_init_thunk` is linked
+(`go tool nm -size`), and calls `syscall.Setuid(Getuid())` on Linux. It runs
+`CGO_ENABLED=0` always, and with a C compiler also cgo-enabled builds (Go
+1.26: default and internal link, thunk expected; Go 1.27: internal link,
+runtime/cgo's 8-byte `_cgo_init` expected). `ci/cgo-linux.sh` checks thunk
+linkage the same way; from Go 1.27 its no-dependency build expects the
+default link to fail and uses `-linkmode=internal`.
+
+Verification. Host: Linux 7.0.0 aarch64, Ubuntu GCC 13.3.0, GNU ld 2.42,
+glibc 2.39. Bao built with Go 1.27.4. Consumers: Go 1.26.11 and 1.27.5 from
+the module cache's toolchain modules and the host 1.27.4, with `GOROOT`
+unset (mise exports it). Everything ran natively on linux/arm64; nothing
+ran on amd64, 386, loong64, ppc64le or Darwin.
+- Reproduction before the change (`.work/dupok-arm64/run.sh`, the hand-off's
+  `startup.sh` for linux/arm64, Bao at 77396ac): with 1.27.4 and 1.27.5,
+  `CGO_ENABLED=0` and `CGO_ENABLED=1` without a cgo package stopped with
+  `cgocall unavailable` (`_cgo_init` 8 B, no thunk); with a cgo package and
+  internal linking the program printed the right result with runtime/cgo's
+  8-byte `_cgo_init` and no thunk. 1.26.11 worked in all three (16 D,
+  thunk). Removing `DUPOK` fixed the cases without runtime/cgo and broke
+  the cgo package case on both versions with `duplicated definition of symbol
+  _cgo_init`.
+- After the change (`.work/dupok-arm64/matrix.sh`, log `m2.log`; one C `add`
+  through `bao build -bindings dwarf`, a program printing `Add(2, 3)` and
+  `Setuid(Getuid())`):
+
+  | Consumer | Go 1.26.11 | Go 1.27.4 and 1.27.5 |
+  | --- | --- | --- |
+  | `CGO_ENABLED=0` | 5, nil; 16 D; thunk | 5, nil; 16 D; thunk |
+  | `CGO_ENABLED=1`, default link | 5, nil; 16 D; thunk | link fails (external) |
+  | `CGO_ENABLED=1`, internal link | 5, nil; 16 D; thunk | 5, nil; 8 D (runtime/cgo); no thunk |
+  | cgo package, internal link | cgo 3, 5, nil; 16 D; thunk | cgo 3, 5, nil; 8 D; no thunk |
+
+- `go test -run TestBootstrapHooksLinkAndRun ./bindings` passed with
+  1.26.11 (nocgo, cgo, cgo-internal), 1.27.4 and 1.27.5 (nocgo, cgo).
+  Negative control: the same test on an origin/main worktree passed with
+  1.26.11 and failed with 1.27.4 and 1.27.5 (`_cgo_init "8 B", thunk linked
+  false`) in both subtests. Those broken programs still ran and printed
+  `linked true <nil>` because nothing called through cgocall, so the symbol
+  check, not the run, is what catches the fault.
+- `ci/cgo-linux.sh` (TLS, scheduler and scalar fixture, GOMAXPROCS 1 and 4)
+  passed with 1.26.11, 1.27.4 and 1.27.5 on PATH, with Bao built by the
+  same toolchain.
+- `go vet ./...` and `go test -count=1 ./...` passed with 1.26.11 and with
+  1.27.4 (13 packages with tests each). Bazel was not run.
+
+Remaining. Darwin, amd64 (the hand-off's target), 386, loong64 and ppc64le
+were not run with Go 1.27; the generator change is the same for each, and
+the 386 slots are 8 bytes. Hand-off findings 2 to 6 (unwind table keeps all
+native code, two `.eh_frame` sections, section limit message, findfunc
+bucket density only warned, `.note.gnu.property`) are not addressed here.
+
+Scratch: `.work/dupok-arm64/`.

@@ -99,8 +99,8 @@ integers and doubles two slots. It returns integers from EAX, or EDX:EAX for
 64-bit results. A `float` or `double` result is stored with a popping store,
 so the x87 stack stays empty, as the C ABI requires. The bundled bootstrap
 adds purego v0.11.3's 386 fakecgo assembly, where linux/386 is a Tier 2
-platform. The `_cgo_init` and syscall hook slots are 8-byte DUPOK symbols
-there, twice the 4-byte runtime and `runtime/cgo` definitions.
+platform. The `_cgo_init` and syscall hook slots are 8 bytes there, twice
+the 4-byte runtime and `runtime/cgo` definitions.
 
 The [cross image](../testdata/toolchains/README.md) carries the i686 tools:
 GCC 14.2.0, Clang 19.1.7 with libstdc++, glibc 2.41, binutils 2.44 and Rust

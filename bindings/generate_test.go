@@ -92,39 +92,57 @@ func TestBootstrapServesCgoBuilds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		hooks := ""
+		suffix := goos + "_" + arch
+		files := map[string]string{}
 		for _, e := range entries {
 			b, err := os.ReadFile(filepath.Join(out, e.Name()))
 			if err != nil {
 				t.Fatal(err)
 			}
 			s := string(b)
-			if strings.Contains(s, `"runtime/cgo"`) {
-				t.Fatalf("%s: %s imports runtime/cgo", target, e.Name())
+			files[e.Name()] = s
+			// Only the Go 1.27 cgo file links runtime/cgo.
+			if strings.Contains(s, `"runtime/cgo"`) != (e.Name() == "bao_bootstrap_hooks_cgo_go127_"+goos+".go") {
+				t.Fatalf("%s: unexpected runtime/cgo import in %s", target, e.Name())
 			}
-			// Only crosscall2, which runtime/cgo also defines, stays cgo-disabled.
-			if source := strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), ".s"); source && strings.Contains(s, "!cgo") != strings.HasPrefix(e.Name(), "bao_bootstrap_asm_") {
+			// Only crosscall2, which runtime/cgo also defines, and the plain
+			// hook slots stay cgo-disabled.
+			if source := strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), ".s"); source && strings.Contains(s, "!cgo") != (strings.HasPrefix(e.Name(), "bao_bootstrap_asm_") || e.Name() == "bao_bootstrap_hooks_nocgo_"+suffix+".s") {
 				t.Fatalf("%s: unexpected cgo constraint in %s", target, e.Name())
 			}
 			if regexp.MustCompile(`(?m)^var _cgo_\w+ = &|^var _iscgo bool = true|^var _set_crosscall2 = `).MatchString(s) {
 				t.Fatalf("%s: static runtime hook definition left in %s", target, e.Name())
 			}
-			if e.Name() == "bao_bootstrap_hooks_"+goos+"_"+arch+".s" {
-				hooks = s
-			}
 		}
+		hooks := files["bao_bootstrap_hooks_"+suffix+".s"]
 		for _, h := range bootstrapHooks {
 			if !strings.Contains(hooks, ", "+h.slot+"(SB)") {
 				t.Fatalf("%s: hook %s is not installed", target, h.slot)
 			}
 		}
-		for _, id := range syscallHooks {
-			if strings.Contains(hooks, "GLOBL\tsyscall·cgo_libc_"+id+"(SB), DUPOK|NOPTR, $16") != (goos == "linux") {
-				t.Fatalf("%s: syscall hook %s slot mismatch", target, id)
+		if strings.Contains(hooks, "GLOBL") {
+			t.Fatalf("%s: thunk assembly defines a slot", target)
+		}
+		// The thunk is shared; the slots are chosen by build constraints.
+		for name, want := range map[string]struct{ constraint, flags string }{
+			"bao_bootstrap_hooks_nocgo_" + suffix + ".s": {"//go:build " + goos + " && !cgo\n", "NOPTR"},
+			"bao_bootstrap_hooks_cgo_" + suffix + ".s":   {"//go:build " + goos + " && cgo && !go1.27\n", "DUPOK|NOPTR"},
+		} {
+			s := files[name]
+			if !strings.Contains(s, want.constraint) {
+				t.Fatalf("%s: %s lacks %q", target, name, want.constraint)
+			}
+			if !strings.Contains(s, "DATA\t_cgo_init+0(SB)/8, $bao_cgo_init_thunk(SB)\nDATA\t_cgo_init+8(SB)/8, $0\nGLOBL\t_cgo_init(SB), "+want.flags+", $16\n") {
+				t.Fatalf("%s: %s lacks the %s _cgo_init slot", target, name, want.flags)
+			}
+			for _, id := range syscallHooks {
+				if strings.Contains(s, "GLOBL\tsyscall·cgo_libc_"+id+"(SB), "+want.flags+", $16\n") != (goos == "linux") {
+					t.Fatalf("%s: %s syscall hook %s slot mismatch", target, name, id)
+				}
 			}
 		}
-		if !strings.Contains(hooks, "GLOBL\t_cgo_init(SB), DUPOK|NOPTR, $16") {
-			t.Fatalf("%s: missing DUPOK _cgo_init slot", target)
+		if go127 := files["bao_bootstrap_hooks_cgo_go127_"+goos+".go"]; !strings.Contains(go127, "//go:build "+goos+" && cgo && go1.27\n\npackage native\n") || !strings.Contains(go127, "import _ \"runtime/cgo\"\n") {
+			t.Fatalf("%s: Go 1.27 cgo file:\n%s", target, go127)
 		}
 	}
 }
@@ -165,12 +183,21 @@ func TestI386Adapter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"DATA\t_cgo_init+0(SB)/4, $bao_cgo_init_thunk(SB)", "GLOBL\t_cgo_init(SB), DUPOK|NOPTR, $8", "GLOBL\tsyscall·cgo_libc_setuid(SB), DUPOK|NOPTR, $8", "JMP\tx_cgo_init_trampoline(SB)"} {
-		if !strings.Contains(hooks, want) {
-			t.Errorf("386 hooks lack %q", want)
+	if !strings.Contains(hooks, "JMP\tx_cgo_init_trampoline(SB)") {
+		t.Errorf("386 hooks lack the bundled x_cgo_init tail")
+	}
+	slots := hookSlotFiles("linux", "386", "native")
+	for name, wants := range map[string][]string{
+		"bao_bootstrap_hooks_nocgo_linux_386.s": {"DATA\t_cgo_init+0(SB)/4, $bao_cgo_init_thunk(SB)", "GLOBL\t_cgo_init(SB), NOPTR, $8", "GLOBL\tsyscall·cgo_libc_setuid(SB), NOPTR, $8", "these 8-byte\n// DATA definitions replace the 4-byte runtime BSS placeholders"},
+		"bao_bootstrap_hooks_cgo_linux_386.s":   {"DATA\t_cgo_init+0(SB)/4, $bao_cgo_init_thunk(SB)", "GLOBL\t_cgo_init(SB), DUPOK|NOPTR, $8", "GLOBL\tsyscall·cgo_libc_setuid(SB), DUPOK|NOPTR, $8", "these 8-byte DUPOK definitions\n// take precedence over the 4-byte runtime placeholders"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(slots[name], want) {
+				t.Errorf("%s lacks %q", name, want)
+			}
 		}
 	}
-	if hooks, _ := hookAssembly("linux", "amd64"); !strings.Contains(hooks, "DATA\t_cgo_init+8(SB)/8, $0\nGLOBL\t_cgo_init(SB), DUPOK|NOPTR, $16") || !strings.Contains(hooks, "These 16-byte DUPOK definitions take precedence over the\n// 8-byte runtime placeholders") {
+	if s := hookSlotFiles("linux", "amd64", "native")["bao_bootstrap_hooks_cgo_linux_amd64.s"]; !strings.Contains(s, "these 16-byte DUPOK definitions\n// take precedence over the 8-byte runtime placeholders") {
 		t.Error("64-bit hook text changed")
 	}
 }
