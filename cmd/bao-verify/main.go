@@ -17,6 +17,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/moriyoshi/bao/toolchain"
 )
 
 const puregoModule = "github.com/ebitengine/purego"
@@ -47,6 +49,7 @@ type harness struct {
 	ctx                                                   context.Context
 	root, work, dst, bao, goTool, image, gpui, bazel, cxx string
 	target                                                string
+	goRoot, goRelease                                     string // the consumer Go SDK and its release, such as go1.27.5
 	env                                                   map[string]string
 	onlineProxy, onlineSumDB                              string
 	results                                               map[string]any
@@ -174,7 +177,8 @@ func verify(ctx context.Context, args []string) (err error) {
 	h.goTool = resolveRunfile(filepath.Join(goRoot, "bin", goName))
 	h.env["PATH"] = filepath.Dir(h.goTool) + string(os.PathListSeparator) + h.env["PATH"]
 	goVersion := strings.TrimSpace(string(h.run("go-version.log", *root, nil, h.goTool, "version")))
-	check(strings.Contains(goVersion, "go1.26.11 "), "requires Go 1.26.11; got %s", goVersion)
+	h.goRoot, h.goRelease = goRoot, toolchain.GoReleaseOf(goVersion)
+	check(toolchain.GoVerified(h.goRelease, h.target), "requires a verified consumer Go for %s (%s); got %s", h.target, strings.Join(toolchain.VerifiedGoFor(h.target), " or "), goVersion)
 	h.results["go"] = goVersion
 	h.results["purego"] = puregoModule + "@" + puregoVersion
 	h.results["purego_sum"] = puregoSum
@@ -437,4 +441,13 @@ func copyTree(src, dst string) {
 		}
 		return os.WriteFile(out, read(path), 0o644)
 	}))
+}
+
+// goLinksRuntimeCgo reports whether the consumer Go links runtime/cgo into
+// every cgo-enabled build, as Go 1.27 and later do: such a build then needs a
+// C compiler and -ldflags=-linkmode=internal (README).
+func (h *harness) goLinksRuntimeCgo() bool {
+	var minor int
+	_, err := fmt.Sscanf(h.goRelease, "go1.%d", &minor)
+	return err == nil && minor >= 27
 }

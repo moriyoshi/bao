@@ -9363,3 +9363,88 @@ own. With lazy binding a missing function fails only when called, so a program
 can start on an older target and fail later, as the hand-off's did.
 
 Scratch: `.work/glibcfloor/`.
+
+## 2026-12-18: Verify Go 1.27.5 as a Linux consumer
+
+Problem. A smaller observation of the external hand-off: `bao doctor` names
+Go 1.26.11 and Rust 1.99.1, while Rust 1.100.1 worked for them and Go 1.27.5
+after finding 1 (2026-12-17 entry on `_cgo_init`). `doctor` does more than
+name them: any other release fails its `go` or `rustc` check, so the
+toolchain is not ready.
+
+Decision (asked): verify Go 1.27 as a second consumer, rather than only
+warning on other releases. Rust stays pinned at 1.99.1.
+
+First run. `bao-verify` accepted go1.27.5 and the `linux-arm64` job's 21
+suites ran with it as the consumer (`.work/unused/suites.sh` with
+`GO=<go1.27.5>`, bao from this branch). 7 failed:
+- `bindings` on arm64, loong64 and 386: the cgo-enabled leg builds with no
+  C compiler, expecting runtime/cgo not to be linked. Go 1.27 links it
+  into every cgo-enabled build (README, finding 1), so the build stopped with
+  `cgo: C compiler ... no-native-compilers/cc not found` in runtime/cgo. The
+  suite's premise, not the package, was wrong for Go 1.27.
+- `bindings` (in its cgo-disabled build), `cpp` (g++, clang++) and `static`
+  on ppc64le: `link: bao-cpp-check/native: invalid reference to
+  runtime.save_g`. The ppc64le bootstrap hook (since
+  0e51ffd) calls `runtime·save_g` from the generated package's assembly. Go
+  1.27's `checkLinkname` (`cmd/link/internal/loader/loader.go`) now refuses an
+  assembly reference from outside the standard library to a runtime assembly
+  symbol without a linkname on targets with ABI wrappers; 1.26.11 allowed any
+  ABI wrapper. `runtime·iscgo`, used on every architecture, is linknamed and
+  still allowed. Every ppc64le package with typed bindings (which carry the
+  bundled bootstrap) generated since 0e51ffd fails to link with Go 1.27,
+  with cgo enabled or not; `runtime-ppc64le` (PureGo registration, no
+  bootstrap) passed. Finding 1's verification did not run ppc64le.
+
+Change.
+- `bindings/hooks.go`: the ppc64le thunk no longer names `runtime·save_g`.
+  After setting `iscgo` it calls the `setg_gcc` that `rt0_go` passes to
+  `_cgo_init` in R4, which sets g from R3, calls `save_g` and restores g,
+  R31 and LR (identical in 1.26.11 and 1.27.5). LR, g, setg and R5 wait in
+  R8-R11 (rt0_go allows R0 and R3-R12 to be clobbered), then the thunk enters
+  the bundled `x_cgo_init` as before.
+- `toolchain/goversion.go`: `VerifiedGoReleases` (go1.26.11 on every target,
+  go1.27.5 on the five Linux targets), `GoVerified`, `VerifiedGoFor`,
+  `GoReleaseOf`. `doctor` accepts the releases verified for its target;
+  `bao version` lists them (`verified_go_linkers` in JSON;
+  `verified_go_linker` stays go1.26.11 for the CI check that compares it with
+  `built_with`). `bao-verify` requires a release verified for its `-target`.
+- `bao-verify` `bindings` on Linux with Go 1.27 or later: the build without a
+  C compiler must fail in runtime/cgo; the cgo-enabled consumer is then built
+  in the suite's image with the target's compiler (`gcc`,
+  `loongarch64-linux-gnu-gcc`, `powerpc64le-linux-gnu-gcc`,
+  `i686-linux-gnu-gcc`), the Go SDK mounted read-only and
+  `-ldflags=-linkmode=internal`, and run as before. Go 1.26 keeps the
+  compiler-less default build.
+- README: consumers use Go 1.26.11 on every target or Go 1.27.5 on Linux, with
+  the coverage gap below.
+
+Verification. Host: Linux 7.0.0 aarch64; Docker images as in the 2026-12-17
+entries (`bao-ci-cpp`, `bao-ci-cpp-clang`, `bao-ci-cross`, the pinned rust
+image). Bao built with Go 1.27.4. Consumers from the module cache's
+toolchain modules, `GOROOT` unset.
+
+| Consumer | Before (first run) | After |
+| --- | --- | --- |
+| go1.27.5 | 14 of 21 passed (above) | 21 of 21 passed |
+| go1.26.11 | not rerun | 21 of 21 passed |
+
+The 21: C++ (g++, clang++) on arm64, loong64, ppc64le and 386; runtime and
+bindings on those four; static on arm64, amd64, loong64, ppc64le and 386.
+Every evidence file records the consumer's `go version`. The Go 1.27
+`bindings` runs record `bindings_cgo_consumer` with each target's compiler,
+and their cgo-enabled programs passed under native arm64 and QEMU at
+GOMAXPROCS 1 and 4. The ppc64le `bindings`, `cpp` and `static` runs build
+with cgo disabled, so the bundled bootstrap and its new `setg_gcc` call ran under
+qemu-ppc64le with both Go releases; the first Go 1.27 run is the negative
+control for the link error. `go vet ./...` and `go test -count=1 ./...` passed
+with Go 1.26.11 and 1.27.5.
+
+Not run: the `linux-amd64` job's native suites (amd64 is covered only by
+`static-amd64` under QEMU), Darwin and Windows with Go 1.27 (doctor and
+bao-verify do not accept go1.27.5 there), Bazel, physical loong64, ppc64le
+and 386 hardware. CI still runs only Go 1.26.11, so Go 1.27.5 has this local
+run as its evidence. Go 1.27.4, used during finding 1, is not in the verified
+list.
+
+Scratch: `.work/go127/`.

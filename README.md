@@ -138,10 +138,17 @@ a C compiler.
 | windows/amd64 | [Producer profiles](docs/windows.md#producer-reference) | COFF objects, archives, Cargo staticlibs; [DLLs](docs/windows.md#dll-input) | Wine | Executed under Wine with LLVM-MinGW |
 | windows/arm64 | Same | Same | Wine (arm64) | Cross-linked, not executed |
 
-Consumers build with stock Go 1.26.11 on every target. The cgo column covers
-both an application with no other cgo dependency and one whose own cgo
-dependency needs the [internal linker](#using-generated-go-packages); other
-toolchains need separate verification. Remaining gaps:
+Consumers build with stock Go 1.26.11 on every target, or with Go 1.27.5 on
+the Linux targets. The cgo column covers both an application with no other cgo
+dependency and one whose own cgo dependency needs the
+[internal linker](#using-generated-go-packages); with Go 1.27, cgo-enabled
+builds need that linker and a C compiler (see below). Other toolchains need
+separate verification; `bao doctor` and `bao version` name the verified ones.
+Remaining gaps:
+
+- Go 1.27.5 was verified by running the `linux-arm64` CI job's suites locally
+  with it as the consumer; CI itself runs Go 1.26.11. linux/amd64 is covered
+  only by the static suite under QEMU, and Darwin and Windows not at all.
 
 - Native Windows CI is configured, and it is a release gate, but its results
   are pending.
@@ -173,7 +180,7 @@ the mode when generating the package. Use the API shipped by that library:
 | Application build | `go build`, with cgo enabled or disabled | `CGO_ENABLED=0 go build`, with PureGo available in the module graph |
 
 Both modes link native code into the executable. Consumers need the supplied Go,
-assembly and `.syso` files, stock Go 1.26.11, and compatible target system libraries;
+assembly and `.syso` files, stock Go 1.26.11 (or Go 1.27.5 on Linux), and compatible target system libraries;
 they need neither Rust nor a native compiler/SDK. Ordinary application builds do
 not invoke Bao. Changing a generated package's binding mode requires regeneration
 by the library developer; it is not an application `go build` option.
@@ -1116,7 +1123,7 @@ the runtime bootstrap's provenance are covered in
 
 ### Do application developers need Bao, Rust or a C/C++ compiler?
 
-Consumers of a generated package need stock Go 1.26.11, the complete generated
+Consumers of a generated package need stock Go 1.26.11 (or Go 1.27.5 on Linux), the complete generated
 package and compatible target system libraries. Ordinary application builds use
 `go build` for typed packages, or `CGO_ENABLED=0 go build` for runtime
 registration, and do not invoke Bao or a native compiler. An application with

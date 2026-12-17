@@ -4,7 +4,10 @@ go_library(
     name = "verify_lib",
     srcs = glob(["*.go"], exclude = ["*_test.go"]),
     importpath = "github.com/moriyoshi/bao/cmd/bao-verify",
-    deps = ["//verify"],
+    deps = [
+        "//toolchain",
+        "//verify",
+    ],
 )
 
 go_binary(
