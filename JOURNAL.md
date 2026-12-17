@@ -8938,3 +8938,85 @@ Not run: loong64, ppc64le and 386, and native amd64 hardware. Shared-object
 input keeps its single `unwind_so` table and is unchanged.
 
 Scratch: `.work/ehframe2/`.
+
+## 2026-12-17: Fail `bao build` when Go's findfunc table could overflow
+
+Problem. Finding 5 of the same hand-off. With 1,200 empty functions in one
+`.text`, `bao build -v` printed `functions WARN bucket density 1230 / 256
+predicted` and wrote the package; `go build` then stopped with `too many
+functions in a findfunc bucket!`. Without `-v` nothing was printed. The
+warning's model was also wrong in the other direction: one function per
+section (`-ffunction-sections`) predicted 2046 and links fine.
+
+How Go counts (cmd/link 1.26.11 and 1.27.4, verified in source and by nm):
+- `pcln.go` `findfunctab`: 4 KiB buckets from the start of text, 16
+  sub-buckets each; a sub-bucket stores a one-byte index relative to the
+  function covering the bucket start. Only sub-bucket starts are checked, so
+  the link fails when 256 or more functions start in (B, B+3840].
+- `loadelf`: every FUNC, OBJECT or NOTYPE symbol in a host-object text section
+  is a function (`emitPcln` skips the section symbol when it has any; a
+  section with none is one function). ARM mapping symbols are dropped, loong64
+  `.L*` labels are kept out of the table.
+- `data.go`: each host text section is aligned to max(its alignment,
+  funcAlign): 32 on amd64, 16 on arm64, loong64, ppc64le and 386. So one
+  function per section never exceeds 240 per bucket.
+- `loader.AssignTextSymbolOrder` starts textp with reachable host-object text:
+  with `CGO_ENABLED=0` the package's text starts at `runtime.text` (bucket 0)
+  on arm64 and amd64, Go 1.26.11 and 1.27.4, and Go functions follow it. With
+  a cgo package, its C text came first (`app/c(.text)` at 0x11000).
+
+Decision (the user chose an accurate check that fails over thinning names or
+promoting the old warning). `internal/cli/findfunc.go` lays out the
+generated ELF `.syso` files as cmd/link would and fails `build` and
+`translate` (before publishing, with or without `-v`) when, for any bucket
+start that is a multiple of funcAlign, more than 255 functions start in (B,
+B+3840]. A bucket reaching past the package's text also counts neighbors:
+one per funcAlign bytes, at most 63 (the shared-object path's reserve, 255 -
+192). Darwin packages ship ELF `.syso` and use the same model; Windows COFF
+keeps the old warning. The error names the window's file, section and first
+and last symbols and gives the remedies (`-ffunction-sections` and no `ld -r`
+script that merges `.text.*`, or `-falign-functions=32` /
+`-C llvm-args=-align-all-functions=5`). `-v` and `-report` show it as a
+`functions` FAIL with finding `BAO-GO-FINDFUNC` and the symbols as evidence;
+for packages that pass, `-v` prints the modeled count and headroom.
+docs/config.md describes the check.
+
+Tests (`internal/cli/findfunc_test.go`, with a small ELF64 writer): loader
+rules (aliases, `$x`, a section without symbols, alignment), the densest
+window (one per slot gives 240; a dense run split by phase 0 is still found;
+neighbors capped at the edge), and `checkFindfunc` over two `.syso` files
+(and no check for a windows target).
+
+Verification. Host: Linux 7.0.0 aarch64, Ubuntu GCC 13.3.0, GNU as/ld 2.42.
+Bao built with Go 1.27.4 on `linux-two-eh-frames` (before) and with this
+change; consumers Go 1.26.11, native linux/arm64 (`.work/findfunc/try.sh`).
+
+| Input | Before: bao / go build | After: bao |
+| --- | --- | --- |
+| tiny.o, 1,200 empty C functions, `-falign-functions=1` | WARN under -v / findfunc error | FAIL, 960 native |
+| stat.o, the same as static functions | WARN / findfunc error | FAIL, 960 native |
+| tiny32.o, `-falign-functions=32` | OK / links, prints 5 | OK, 152 (120 native plus neighbors) |
+| tinysec.o, `-ffunction-sections` | WARN 2046 / links, prints 5 | OK, 241 |
+
+Threshold (`threshold.sh`: N four-byte assembly functions in one `.text`,
+the package made without the check and linked with `CGO_ENABLED=0` and with
+a cgo package linked internally): `go build` linked up to N=225 and failed
+from N=228 in both (257 to 260 at bucket 0, sub-bucket 14 or 15). The
+check passes up to N=160 and fails from N=170 (194 native in the window plus
+63 neighbors). N=170 to 225 is the margin the neighbor reserve costs; the
+measured Go neighbors were 15 (1.26.11) and 13 (1.27.4) functions in the
+3840 bytes after the native text.
+
+Realistic input: the amd64 Rust std staticlib from the previous entry,
+merged by the hand-off's `ld -r` script, reports 107 / 255 and still prints
+`5 -1` under qemu-x86_64. `ci/cgo-linux.sh` passed with Go 1.26.11. `go vet
+./...` and `go test -count=1 ./...` passed with Go 1.26.11 and 1.27.4 (13
+packages with tests each). Bazel was not run.
+
+Limits. The neighbor reserve is a heuristic: dense C code from a user's own
+cgo package placed before the package is not bounded by it. The layout
+assumes the generated `.syso` files are placed consecutively in name order
+and ignores dead-code removal, which only lowers counts. Not run: Darwin,
+loong64, ppc64le, 386, amd64 consumers of a failing package.
+
+Scratch: `.work/findfunc/`.

@@ -93,7 +93,19 @@ Diagnostics go only to stderr or the report file, and they do not change the exi
 code or generated objects. Unresolved imports are listed together on every
 platform, with or without `-v`. A stage that did not run prints `SKIPPED` with
 the reason. A clean report means no known limit was exceeded; it does not verify
-execution. The findfunc density is a prediction from object layout.
+execution.
+
+Go's function table allows 255 functions to start in the first 3,840 bytes
+after each 4 KiB bucket start; past that, `go build` fails with "too many
+functions in a findfunc bucket". For Linux and Darwin packages, `build` and
+`translate` model the generated objects as Go's linker places them and stop,
+with or without `-v`, when any bucket start the function alignment allows (32
+bytes on amd64, 16 elsewhere) would exceed it. A bucket at the edge of the
+package's text is assumed to hold up to 63 functions from the code beside it.
+The error names the section and the remedies: separate text sections
+(`-ffunction-sections`, and no `ld -r` script that merges `.text.*`) or wider
+function alignment. For Windows packages the density remains a warning
+predicted from object layout.
 
 Findings have stable IDs: `BAO-ELF-SECTIONS`, `BAO-MACHO-SECTIONS`,
 `BAO-COFF-SECTIONS`, `BAO-GO-FINDFUNC`, `BAO-MACHO-ORDINAL`,
