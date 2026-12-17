@@ -410,7 +410,7 @@ func delink(data []byte, ns string) (*delinked, error) {
 	blob := section{name: ".bao.shared_object", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_EXECINSTR, align: 4096}
 	m := &image{machine: f.Machine, flags: flags, sections: []section{{}, blob}, symbols: []symbol{{}, {info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: 1}}}
 	const blobSect, blobSym = 1, 1
-	var tlsSect uint16
+	var tlsSect uint32
 	var tlsSym uint32
 	if tls != nil {
 		if tls.Memsz < tls.Filesz || tls.Memsz > 1<<30 || !segment(tls.Vaddr, tls.Filesz, 0) {
@@ -831,7 +831,7 @@ func signedWord(v, word uint64) int64 {
 // lowerImageTLS fills a shared-object image's TLS slots once the template
 // layout is known: offset words for Bao's __tls_get_addr resolver, and
 // descriptors whose first word calls Bao's thunk. It counts both.
-func lowerImageTLS(m *image, offsets map[uint16]uint64, size uint64, thunk func() uint32, descriptor func(m *image, sect uint16, off uint64)) (int, error) {
+func lowerImageTLS(m *image, offsets map[uint32]uint64, size uint64, thunk func() uint32, descriptor func(m *image, sect uint32, off uint64)) (int, error) {
 	descriptors := 0
 	for si := range m.sections {
 		s := &m.sections[si]
@@ -856,7 +856,7 @@ func lowerImageTLS(m *image, offsets map[uint16]uint64, size uint64, thunk func(
 			m.putPtr(s.data[word:], base+sym.value+uint64(r.add))
 			if r.typ == relocImageTLSDescriptor {
 				out = append(out, reloc{off: r.off, sym: thunk(), typ: soArches[m.effectiveMachine()].abs})
-				descriptor(m, uint16(si), r.off)
+				descriptor(m, uint32(si), r.off)
 			}
 			descriptors++
 		}
@@ -884,7 +884,7 @@ func (m *image) merge(o *image) error {
 			return fmt.Errorf("%s is defined by both the shared object and the relocatable input", s.name)
 		}
 	}
-	sections, symbols := uint16(len(m.sections)-1), uint32(len(m.symbols)-1)
+	sections, symbols := uint32(len(m.sections)-1), uint32(len(m.symbols)-1)
 	for _, s := range o.sections[1:] {
 		relocs := make([]reloc, len(s.relocs))
 		for i, r := range s.relocs {
@@ -900,7 +900,7 @@ func (m *image) merge(o *image) error {
 		m.sections = append(m.sections, s)
 	}
 	for _, s := range o.symbols[1:] {
-		if s.sect != 0 && s.sect < uint16(elf.SHN_LORESERVE) {
+		if s.sect != 0 && s.sect < shnLoReserve {
 			s.sect += sections
 		}
 		m.symbols = append(m.symbols, s)
@@ -918,7 +918,7 @@ func checkImageCalls(m *image) error {
 	}
 	inImage := map[string]bool{}
 	for _, q := range m.symbols {
-		if q.sect != 0 && q.sect < uint16(elf.SHN_LORESERVE) && m.sections[q.sect].writable != nil && elf.ST_BIND(q.info) != elf.STB_LOCAL {
+		if q.sect != 0 && q.sect < shnLoReserve && m.sections[q.sect].writable != nil && elf.ST_BIND(q.info) != elf.STB_LOCAL {
 			inImage[q.name] = true
 		}
 	}
@@ -929,7 +929,7 @@ func checkImageCalls(m *image) error {
 		for _, r := range s.relocs {
 			t := elf.R_PPC64(r.typ)
 			target := m.symbols[r.sym]
-			if (t == elf.R_PPC64_REL24 || t == elf.R_PPC64_REL24_NOTOC || t == elf.R_PPC64_REL14) && (target.sect != 0 && target.sect < uint16(elf.SHN_LORESERVE) && m.sections[target.sect].writable != nil || target.sect == 0 && inImage[target.name]) {
+			if (t == elf.R_PPC64_REL24 || t == elf.R_PPC64_REL24_NOTOC || t == elf.R_PPC64_REL14) && (target.sect != 0 && target.sect < shnLoReserve && m.sections[target.sect].writable != nil || target.sect == 0 && inImage[target.name]) {
 				return fmt.Errorf("on ppc64le, %s calls shared-object function %s directly; call it through a function pointer", s.name, m.symbols[r.sym].name)
 			}
 		}

@@ -70,7 +70,7 @@ func amd64TLSModuleBase(s symbol) bool {
 	return s.name == "_TLS_MODULE_BASE_" && s.sect == 0
 }
 
-func foldAMD64TLSOffset(s *section, r reloc, symbols []symbol, offsets map[uint16]uint64, size uint64) error {
+func foldAMD64TLSOffset(s *section, r reloc, symbols []symbol, offsets map[uint32]uint64, size uint64) error {
 	sym := symbols[r.sym]
 	base, ok := offsets[sym.sect]
 	value := int64(base+sym.value) + r.add

@@ -126,6 +126,9 @@ type diagnosticSession struct {
 	report  diagnosticReport
 	source  string
 	traces  map[string]*diagnosticTrace
+	// inputOverSectionLimit defers the ELF section limit to the package's
+	// objects; see limitsForObject.
+	inputOverSectionLimit bool
 }
 
 func newDiagnosticSession(flags diagnosticFlags, command, target, input string, out io.Writer) *diagnosticSession {
@@ -241,6 +244,14 @@ func (d *diagnosticSession) analyzeInput(path string) {
 
 func (d *diagnosticSession) limitsForObject(data []byte) {
 	if f, err := elf.NewFile(bytes.NewReader(data)); err == nil {
+		if n := len(f.Sections); n > elfSectionLimit && strings.HasPrefix(d.target.Name, "linux/") {
+			// Translation drops unused sections and merges the rest, so the
+			// limit applies to the package's objects (analyzeOutput).
+			d.inputOverSectionLimit = true
+			v, l := n, elfSectionLimit
+			d.stage("limits", "OK", fmt.Sprintf("sections %s in the input, above %s: translation drops unused sections and merges the rest", commas(n), commas(elfSectionLimit)), &v, &l)
+			return
+		}
 		d.limit(findingELFSections, "limits", "sections", len(f.Sections), elfSectionLimit)
 		return
 	}
@@ -330,7 +341,14 @@ func (d *diagnosticSession) classify(err error) {
 	var linux *linuxelf.UnresolvedError
 	var darwin *translate.UnresolvedError
 	var findfunc *findfuncError
+	var sections *linuxelf.SectionLimitError
 	switch {
+	case errors.As(err, &sections):
+		v, l := sections.Output, elfSectionLimit
+		detail := fmt.Sprintf("sections %s / %s after dropping unused sections and merging (input %s)", commas(sections.Output), commas(elfSectionLimit), commas(sections.Input))
+		d.stage("limits", "FAIL", detail, &v, &l)
+		d.finding(findingELFSections, "FAIL", "limits", detail)
+		return
 	case errors.As(err, &findfunc):
 		v, l := findfunc.density.count, findfuncMaxPerBucket
 		d.stage("functions", "FAIL", findfunc.detail(), &v, &l)
@@ -473,6 +491,16 @@ func (d *diagnosticSession) analyzeOutput(output string) {
 		d.stage("functions", "OK", fmt.Sprintf("most functions starting within %d bytes: %d / %d (headroom %d)", findfuncLastSubStart, v, l, l-v), &v, &l)
 	} else {
 		d.checkDensity(functions)
+	}
+	if d.inputOverSectionLimit {
+		most := 0
+		for _, path := range files {
+			if f, err := elf.Open(path); err == nil {
+				most = max(most, len(f.Sections))
+				f.Close()
+			}
+		}
+		d.limit(findingELFSections, "limits", "sections in the package's largest object", most, elfSectionLimit)
 	}
 	d.checkCappedAlignments(output)
 	libraries := generatedLibraries(output)

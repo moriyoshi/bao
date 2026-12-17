@@ -20,13 +20,28 @@ type section struct {
 	// writable lists the offsets of a shared-object image that the generated
 	// package makes writable before native code runs.
 	writable []Range
+	// unused marks a section dropUnusedSections emptied.
+	unused bool
 }
 type symbol struct {
 	name        string
 	info, other byte
-	sect        uint16
+	// sect is a section index, or a reserved index (SHN_ABS, SHN_COMMON)
+	// moved up by shnReserved so that it cannot name a section of an object
+	// with extended section numbering.
+	sect        uint32
 	value, size uint64
 }
+
+// shnReserved maps the 16-bit reserved section indices into symbol.sect:
+// SHN_LORESERVE (0xff00) to SHN_HIRESERVE (0xffff) become shnLoReserve and up.
+const (
+	shnReserved  = 0xffff0000
+	shnLoReserve = shnReserved | uint32(elf.SHN_LORESERVE)
+	shnAbs       = shnReserved | uint32(elf.SHN_ABS)
+	shnCommon    = shnReserved | uint32(elf.SHN_COMMON)
+)
+
 type reloc struct {
 	off uint64
 	sym uint32
@@ -36,7 +51,7 @@ type reloc struct {
 type image struct {
 	sections []section
 	symbols  []symbol
-	anchors  map[uint16]string
+	anchors  map[uint32]string
 	machine  elf.Machine
 	flags    uint32
 }
@@ -52,8 +67,11 @@ func parse(data []byte) (*image, error) {
 	if f.Data != elf.ELFDATA2LSB || (f.Machine != elf.EM_AARCH64 && f.Machine != elf.EM_LOONGARCH && f.Machine != elf.EM_PPC64 && f.Machine != elf.EM_X86_64 && !elf32) || f.Class != map[bool]elf.Class{false: elf.ELFCLASS64, true: elf.ELFCLASS32}[elf32] || f.Type != elf.ET_REL {
 		return nil, fmt.Errorf("requires a little-endian Linux ELF64 (or i386 ELF32) ET_REL object, not %s/%s/%s", f.Class, f.Machine, f.Type)
 	}
-	if len(f.Progs) != 0 || len(f.Sections) >= int(elf.SHN_LORESERVE) {
-		return nil, fmt.Errorf("unsupported ELF program headers or extended section indices")
+	// Objects with SHN_LORESERVE (65,280) or more sections use extended
+	// section numbering, which debug/elf reads; symbols then take their
+	// section from SHT_SYMTAB_SHNDX.
+	if len(f.Progs) != 0 {
+		return nil, fmt.Errorf("unsupported ELF program headers in a relocatable object")
 	}
 	m := &image{machine: f.Machine}
 	if elf32 {
@@ -119,9 +137,34 @@ func parse(data []byte) (*image, error) {
 		}
 		return string(strings[int(off) : int(off)+end]), nil
 	}
+	var xindex []byte
+	for _, s := range f.Sections {
+		if s.Type == elf.SHT_SYMTAB_SHNDX && int(s.Link) < len(f.Sections) && f.Sections[s.Link] == symtab {
+			if xindex, err = s.Data(); err != nil {
+				return nil, err
+			}
+		}
+	}
 	data, err = symtab.Data()
 	if err != nil {
 		return nil, err
+	}
+	shndx := func(raw uint16) (uint32, error) {
+		i := len(m.symbols)
+		switch {
+		case raw == uint16(elf.SHN_XINDEX):
+			if len(xindex) < 4*(i+1) {
+				return 0, fmt.Errorf("ELF symbol %d has an extended section index but no SHT_SYMTAB_SHNDX entry", i)
+			}
+			x := binary.LittleEndian.Uint32(xindex[4*i:])
+			if int(x) >= len(m.sections) {
+				return 0, fmt.Errorf("ELF symbol %d names section %d of %d", i, x, len(m.sections))
+			}
+			return x, nil
+		case raw >= uint16(elf.SHN_LORESERVE):
+			return shnReserved | uint32(raw), nil
+		}
+		return uint32(raw), nil
 	}
 	for len(data) > 0 {
 		name, err := getstr(binary.LittleEndian.Uint32(data))
@@ -130,9 +173,17 @@ func parse(data []byte) (*image, error) {
 		}
 		if elf32 {
 			// Elf32_Sym: name, value, size, info, other, shndx.
-			m.symbols = append(m.symbols, symbol{name: name, info: data[12], other: data[13], sect: binary.LittleEndian.Uint16(data[14:]), value: uint64(binary.LittleEndian.Uint32(data[4:])), size: uint64(binary.LittleEndian.Uint32(data[8:]))})
+			sect, err := shndx(binary.LittleEndian.Uint16(data[14:]))
+			if err != nil {
+				return nil, err
+			}
+			m.symbols = append(m.symbols, symbol{name: name, info: data[12], other: data[13], sect: sect, value: uint64(binary.LittleEndian.Uint32(data[4:])), size: uint64(binary.LittleEndian.Uint32(data[8:]))})
 		} else {
-			m.symbols = append(m.symbols, symbol{name: name, info: data[4], other: data[5], sect: binary.LittleEndian.Uint16(data[6:]), value: binary.LittleEndian.Uint64(data[8:]), size: binary.LittleEndian.Uint64(data[16:])})
+			sect, err := shndx(binary.LittleEndian.Uint16(data[6:]))
+			if err != nil {
+				return nil, err
+			}
+			m.symbols = append(m.symbols, symbol{name: name, info: data[4], other: data[5], sect: sect, value: binary.LittleEndian.Uint64(data[8:]), size: binary.LittleEndian.Uint64(data[16:])})
 		}
 		data = data[symSize:]
 	}
@@ -205,11 +256,11 @@ func (m *image) parseRelocs32(s section) error {
 	return nil
 }
 
-func (m *image) addSection(s section) uint16 {
+func (m *image) addSection(s section) uint32 {
 	m.sections = append(m.sections, s)
-	return uint16(len(m.sections) - 1)
+	return uint32(len(m.sections) - 1)
 }
-func (m *image) addSymbol(name string, sect uint16, value, size uint64) uint32 {
+func (m *image) addSymbol(name string, sect uint32, value, size uint64) uint32 {
 	m.symbols = append(m.symbols, symbol{name: name, info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_OBJECT), sect: sect, value: value, size: size})
 	return uint32(len(m.symbols) - 1)
 }
@@ -220,15 +271,15 @@ const (
 	shtLLVMDependentLibraries elf.SectionType = 0x6fff4c04
 )
 
+// encode writes the image as a relocatable object. With SHN_LORESERVE or more
+// sections it uses extended section numbering, which Bao's own passes read
+// but Go's ELF loader does not; Translate keeps its output below the limit.
 func (m *image) encode() ([]byte, error) {
-	if len(m.sections) >= int(elf.SHN_LORESERVE)-3 {
-		return nil, fmt.Errorf("too many sections")
-	}
 	// Preserve section indices; replace old metadata with empty nonallocated
 	// payloads. ELF link/info fields for live relocations are rebuilt below.
 	sections := append([]section(nil), m.sections...)
 	for i := range sections {
-		if sections[i].typ == elf.SHT_RELA || sections[i].typ == elf.SHT_REL || sections[i].typ == elf.SHT_SYMTAB || sections[i].typ == elf.SHT_STRTAB || sections[i].typ == elf.SHT_GROUP {
+		if sections[i].typ == elf.SHT_RELA || sections[i].typ == elf.SHT_REL || sections[i].typ == elf.SHT_SYMTAB || sections[i].typ == elf.SHT_STRTAB || sections[i].typ == elf.SHT_GROUP || sections[i].typ == elf.SHT_SYMTAB_SHNDX {
 			sections[i] = section{name: fmt.Sprintf(".bao.discard.%d", i), typ: elf.SHT_PROGBITS, align: 1}
 		}
 		// Clang emits empty .linker-options sections (for example with
@@ -259,6 +310,20 @@ func (m *image) encode() ([]byte, error) {
 	indices := make([]uint32, len(m.symbols))
 	strtab := []byte{0}
 	symtab := make([]byte, symSize)
+	// xindex is SHT_SYMTAB_SHNDX: the section of each symbol whose st_shndx
+	// is SHN_XINDEX.
+	xindex := make([]byte, 4)
+	extended := false
+	shndx := func(sect uint32) uint16 {
+		if sect < shnLoReserve && sect >= uint32(elf.SHN_LORESERVE) {
+			extended = true
+			xindex = binary.LittleEndian.AppendUint32(xindex, sect)
+			return uint16(elf.SHN_XINDEX)
+		}
+		// One entry per symbol; reserved indices are kept in st_shndx.
+		xindex = binary.LittleEndian.AppendUint32(xindex, 0)
+		return uint16(sect)
+	}
 	firstGlobal := uint32(1)
 	for _, i := range order {
 		s := m.symbols[i]
@@ -275,11 +340,11 @@ func (m *image) encode() ([]byte, error) {
 			binary.LittleEndian.PutUint32(b[8:], uint32(s.size))
 			b[12] = s.info
 			b[13] = s.other
-			binary.LittleEndian.PutUint16(b[14:], s.sect)
+			binary.LittleEndian.PutUint16(b[14:], shndx(s.sect))
 		} else {
 			b[4] = s.info
 			b[5] = s.other
-			binary.LittleEndian.PutUint16(b[6:], s.sect)
+			binary.LittleEndian.PutUint16(b[6:], shndx(s.sect))
 			binary.LittleEndian.PutUint64(b[8:], s.value)
 			binary.LittleEndian.PutUint64(b[16:], s.size)
 		}
@@ -290,6 +355,9 @@ func (m *image) encode() ([]byte, error) {
 	}
 	si := uint32(len(sections))
 	sections = append(sections, section{name: ".symtab", typ: elf.SHT_SYMTAB, align: word, entsize: uint64(symSize), link: si + 1, info: firstGlobal, data: symtab}, section{name: ".strtab", typ: elf.SHT_STRTAB, align: 1, data: strtab})
+	if extended {
+		sections = append(sections, section{name: ".symtab_shndx", typ: elf.SHT_SYMTAB_SHNDX, align: 4, entsize: 4, link: si, data: xindex})
+	}
 	for i, s := range m.sections {
 		if len(s.relocs) == 0 || s.flags&elf.SHF_ALLOC == 0 {
 			continue
@@ -329,8 +397,19 @@ func (m *image) encode() ([]byte, error) {
 	binary.LittleEndian.PutUint32(out[flagsAt:], m.flags)
 	binary.LittleEndian.PutUint16(out[sizesAt:], uint16(headerSize))
 	binary.LittleEndian.PutUint16(out[sizesAt+6:], uint16(sectionHeaderSize))
-	binary.LittleEndian.PutUint16(out[sizesAt+8:], uint16(len(sections)))
-	binary.LittleEndian.PutUint16(out[sizesAt+10:], uint16(len(sections)-1))
+	// Extended numbering keeps the count in section 0's sh_size and the
+	// name table's index in its sh_link.
+	shnum, shstrndx := uint64(len(sections)), uint32(len(sections)-1)
+	if shnum >= uint64(elf.SHN_LORESERVE) {
+		sections[0].size = shnum
+		shnum = 0
+	}
+	if shstrndx >= uint32(elf.SHN_LORESERVE) {
+		sections[0].link = shstrndx
+		shstrndx = uint32(elf.SHN_XINDEX)
+	}
+	binary.LittleEndian.PutUint16(out[sizesAt+8:], uint16(shnum))
+	binary.LittleEndian.PutUint16(out[sizesAt+10:], uint16(shstrndx))
 	offsets := make([]uint64, len(sections))
 	for i := 1; i < len(sections); i++ {
 		s := &sections[i]
@@ -367,6 +446,9 @@ func (m *image) encode() ([]byte, error) {
 				binary.LittleEndian.PutUint32(b[28:], s.info)
 				binary.LittleEndian.PutUint32(b[32:], uint32(max(1, s.align)))
 				binary.LittleEndian.PutUint32(b[36:], uint32(s.entsize))
+			} else {
+				binary.LittleEndian.PutUint32(b[20:], uint32(s.size))
+				binary.LittleEndian.PutUint32(b[24:], s.link)
 			}
 			out = append(out, b...)
 		}
@@ -385,6 +467,9 @@ func (m *image) encode() ([]byte, error) {
 			binary.LittleEndian.PutUint32(b[44:], s.info)
 			binary.LittleEndian.PutUint64(b[48:], max(1, s.align))
 			binary.LittleEndian.PutUint64(b[56:], s.entsize)
+		} else {
+			binary.LittleEndian.PutUint64(b[32:], s.size)
+			binary.LittleEndian.PutUint32(b[40:], s.link)
 		}
 		out = append(out, b...)
 	}

@@ -9119,3 +9119,103 @@ C without `-ffunction-sections`) keeps everything, as before. `__start_`/
 keep their sections. Bao does not merge duplicate strings as ld does.
 
 Scratch: `.work/unused/`.
+
+## 2026-12-18: Linux inputs with more than 65,279 sections
+
+Problem. Finding 4 of the external hand-off: IMBH's archive has 645,692
+sections, because Rust puts each function in a section of its own. Go's ELF
+loader reads `e_shnum` as written (no extended numbering), so an object needs
+fewer than `SHN_LORESERVE` (65,280) sections, and Bao refused any such input
+in `parse`. The message named neither the count nor the limit and came from
+the first pass that parsed the object: `strip embedded LLVM bitcode:
+unsupported ELF program headers or extended section indices`. Only `-v`
+showed `limits FAIL sections 66,021 / 65,279`. The hand-off worked around it
+with an `ld -r` script that merges `.text.*`, `.rodata.*` and so on.
+
+Decision (asked): accept such inputs instead of only improving the message.
+
+Change.
+- `symbol.sect` is now 32 bits. Reserved indices (`SHN_ABS`, `SHN_COMMON`)
+  move to `0xffff0000 | index` (`shnAbs`, `shnCommon`, `shnLoReserve`), so a
+  real index from 0xff00 up cannot be mistaken for one.
+- `parse` accepts extended numbering (debug/elf reads it) and takes each
+  `SHN_XINDEX` symbol's section from `SHT_SYMTAB_SHNDX`. `encode` writes
+  extended numbering when needed (count in section 0's `sh_size`, `.shstrtab`
+  index in its `sh_link`, a `.symtab_shndx` table), so the bitcode and debug
+  strippers can pass large objects on.
+- New `linuxelf/merge.go` `reduceSections` runs after `dropUnusedSections` in
+  `TranslateWithOptions` when the object encode would write exceeds 65,279
+  less a margin of 64. It first removes the sections encode only keeps as
+  placeholders (relocation and symbol tables, groups, emptied sections) and
+  renumbers. If that is not enough, it merges allocated `PROGBITS`/`NOBITS`
+  sections of one class (`.text`, `.rodata`, `.data.rel.ro`, `.data`, `.bss`,
+  `.tdata`, `.tbss`, `.gcc_except_table`, by name prefix), type and flags (less
+  `SHF_MERGE`, `SHF_STRINGS`, `SHF_GROUP`, `SHF_GNU_RETAIN`) into the first, each
+  at its alignment, code at least at Go's funcAlign (32 amd64, 16 elsewhere) so
+  findfunc density is what separate sections would give. Symbols move with their
+  section. Go's loader ignores a section symbol's value, so relocations against
+  a merged section's section symbol are redirected to the combined section's
+  with the offset added to the addend. `.eh_frame`, init/fini tables and other
+  names are not merged.
+- Still too many sections, at reduction or at the final encode, is a
+  `SectionLimitError` naming the input and output counts and the `ld -r`
+  remedy. The plan and manifest record `merged_sections`.
+- Diagnostics: for a Linux ELF input over the limit, `limits` is OK with
+  "translation drops unused sections and merges the rest", and after
+  generation a second `limits` line checks the package's largest object. A
+  `SectionLimitError` is a `limits` FAIL with `BAO-ELF-SECTIONS`.
+
+The first large Rust run failed in the debug stripper with `ELF symbol 111256
+has an extended section index but no SHT_SYMTAB_SHNDX entry`: encode skipped
+the table entry of symbols with a reserved index, shifting the rest. Fixed;
+`TestExtendedSectionNumbering` now puts an `SHN_ABS` symbol first and fails
+without the fix.
+
+Tests (`linuxelf/merge_test.go`, 66,000-section images): extended numbering
+round trip through encode, debug/elf and parse; merging (one `.text` with
+16-byte spacing, function symbols moved, section-symbol relocations
+redirected with the offset in the addend); compaction alone after dropping
+unused sections; and `SectionLimitError` for 66,000 sections no rule merges.
+
+Verification. Host: Linux 7.0.0 aarch64, Ubuntu GCC 13.3.0, GNU as/ld 2.42.
+Before: bao from `linux-unused-sections` (bbc9598); after: this change, both
+built with Go 1.27.4; consumers Go 1.26.11.
+
+linux/arm64 native (`.work/sections/many.sh`): `bao build` of an archive
+holding `add` and 66,000 one-function sections (`mov w0, #i%4096; ret`), as
+in the hand-off's `limits.sh`; "live" adds a `.data.rel.ro` table of all
+66,000 and `add(a, b) = a + tab[b]()`.
+
+| Case | Before | After |
+| --- | --- | --- |
+| unused (66,022 sections combined) | strip error | 66,002 dropped, 12 sections, prints `5 65999` |
+| live (66,025) | strip error | 66,000 merged, 15 sections, findfunc 240 / 255, prints `5 463` |
+
+linux/amd64 under qemu-x86_64 in `bao-cpp-cross:20261108`
+(`.work/sections/rust/big.sh`, rustc 1.99.1 `-C opt-level=1`): a staticlib of
+25,000 `#[inline(never)]` functions that panic on one input, all reached
+through a static table from `tiny_call`, which calls inside `catch_unwind`;
+`ld -r --whole-archive` with `libgcc_eh.a` gives 133,778 sections. Before: the
+strip error. After: 5,463 sections dropped and 75,181 merged, largest object
+28 sections, findfunc 87 / 255, and the program prints `10 -1 41705 -1` at
+GOMAXPROCS 1 and 4 (two results and two caught panics, in merged code).
+
+The `linux-arm64` CI job's suites, run without Bazel by
+`.work/unused/suites.sh` against this bao (as in the previous entry), all
+passed: 21 runs covering C++ (g++, clang++) on arm64, loong64, ppc64le and
+386, runtime and bindings on those four, and static on arm64, amd64, loong64,
+ppc64le and 386. No suite input exceeds the limit (no manifest records
+`merged_sections`), so they check the 32-bit section index and encoder on
+ordinary objects; the merge path is covered by the cases above. `go vet ./...`
+and `go test -count=1 ./...` passed with Go 1.26.11 and 1.27.4. Not run:
+native linux/amd64 (the `linux-amd64` job), Darwin, Windows, Bazel; inputs
+with more sections than 133,778, such as IMBH itself.
+
+Limits. Merging is all or nothing per class, so a library that only just
+exceeds the limit loses section granularity it did not need to lose. Unused
+sections are dropped before merging, so merging keeps no dead code alive.
+Classes outside the list (for example many `.toc` or custom-named sections)
+are not merged and still fail with the counts. A merged `SHF_MERGE` string
+section is not deduplicated.
+
+Scratch: `.work/sections/`.

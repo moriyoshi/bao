@@ -104,7 +104,7 @@ func TestAMD64TLSDescriptorKeepsInstructionsAndCallsThunk(t *testing.T) {
 			t.Fatal("TLSDESC lowering changed instructions, kept the call marker, or lost RIP bias")
 		}
 		desc := m.sections[len(m.sections)-1]
-		if m.symbols[text.relocs[0].sym].sect != uint16(len(m.sections)-1) || p.TLSDescriptors != 1 || p.TLSTemplateAlignment != 128 {
+		if m.symbols[text.relocs[0].sym].sect != uint32(len(m.sections)-1) || p.TLSDescriptors != 1 || p.TLSTemplateAlignment != 128 {
 			t.Fatal("LEA does not address the private descriptor")
 		}
 		if len(desc.relocs) != 1 || desc.relocs[0].off != 0 || elf.R_X86_64(desc.relocs[0].typ) != elf.R_X86_64_64 || m.symbols[desc.relocs[0].sym].name != p.Runtime("tls_thunk") || m.symbols[desc.relocs[0].sym].sect != 0 {
