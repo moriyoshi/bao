@@ -447,6 +447,8 @@ loong64 and ppc64le) to image-private descriptors and a resolver that returns
 offsets relative to the native thread pointer. Per-thread blocks use native
 pthread storage and destructors and are found through the table described under
 [TLS lookup](#tls-lookup), or live in glibc's static TLS with
-`-linux-static-tls`. Native DWARF chains are registered with libgcc's `__register_frame`.
+`-linux-static-tls`. Native DWARF chains are registered with libgcc's `__register_frame`,
+one table per allocated `.eh_frame` section, so an object may keep several (after `ld -r`,
+for example, LLVM's `SHT_X86_64_UNWIND` section from Rust beside GCC's from `libgcc_eh.a`).
 Initializers run in numeric priority order with native copies of argv and libc's environ.
 Imported data pointers are fixed up in writable native storage before constructors.

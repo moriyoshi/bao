@@ -8874,3 +8874,67 @@ native code, two `.eh_frame` sections, section limit message, findfunc
 bucket density only warned, `.note.gnu.property`) are not addressed here.
 
 Scratch: `.work/dupok-arm64/`.
+
+## 2026-12-17: Two `.eh_frame` sections in one Linux object
+
+Problem. Finding 3 of the same hand-off as the previous entry. `ld -r` with a
+linker script that does not name `.eh_frame` kept two sections of that name:
+LLVM's `SHT_X86_64_UNWIND` one from a Rust staticlib and GCC's PROGBITS one
+from `libgcc_eh.a`. `bao translate` accepted the object, and `go build` then
+failed with `loadelf: ... duplicate symbol reference: bao_elf_<id>_unwind_0
+in both ...0.3.eh_frame and ...0.4.eh_frame`, followed by
+`constructorsAddresses: relocation target bao_elf_<id>_ctors_0_8 not
+defined`. The second error is a consequence: the `.syso` failed to load.
+
+Cause and change. `linuxelf/translate.go` named each unwind table
+`<ns>unwind_<object>`, so two `.eh_frame` sections in one object got one
+symbol and were listed twice. Tables are now named
+`<ns>unwind_<object>_<section>`, as `ctors` and `finis` already were, and
+each section is registered as its own table. Nothing else referred to the old
+names. docs/linux.md's implementation notes say that each allocated
+`.eh_frame` section is registered.
+
+Test. `linuxelf/unwind_sections_test.go` (`TestTwoUnwindSectionsInOneObject`)
+encodes an object for the host machine with two `.eh_frame` sections (on
+amd64 the first is `SHT_X86_64_UNWIND`), translates it against the host
+sysroot `/` and requires distinct table symbols for both. It skips on
+hosts other than linux/amd64 and linux/arm64. Negative control: with the old
+naming restored, it failed with `unwind table symbol ..._unwind_0 registered
+twice`.
+
+Verification. Host: Linux 7.0.0 aarch64. Bao built with Go 1.27.4 from
+`go127-cgo-hooks` plus this change; "before" is the same tree without it.
+Consumers used Go 1.26.11 with `CGO_ENABLED=0`.
+- linux/arm64, native (`.work/ehframe2/run.sh`; Ubuntu GCC 13.3.0, GNU ld
+  2.42). `a.c` (`bao_run`, `bao_middle`) and `b.c` (`bao_depth`, which counts
+  frames with `_Unwind_Backtrace`), `-O2 -fPIC -fasynchronous-unwind-tables`,
+  combined by `ld -r` with a script that puts each object's `.eh_frame` in
+  its own output section, then `objcopy --rename-section
+  .eh_frame_b=.eh_frame` (two.o). The control is a plain `ld -r` (one.o).
+  - Before: one.o printed 307 (3 native frames walked); two.o failed `go
+    build` with the duplicate symbol reference.
+  - After: two.o printed 307.
+  - Negative controls, editing the generated table list: without b.c's
+    table the program printed 107, without a.c's 207. Each table carries one
+    of the walked frames.
+- linux/amd64, emulated (`.work/ehframe2/amd64.sh` in bao-cpp-cross:20261108:
+  rustc 1.99.1 `x86_64-unknown-linux-gnu`, x86_64-linux-gnu GCC 14.2.0 and
+  ld, glibc 2.41 sysroot `/usr/x86_64-linux-gnu`, qemu-x86_64; the host's
+  arm64 Go 1.26.11 and Bao mounted in). The hand-off's `ehframe.sh` inputs,
+  except that `tiny_add` panics for a negative argument inside
+  `catch_unwind`. The program prints `Add(2, 3)` and `Add(-1, 3)`.
+  - Before: two.o reproduced both `go build` errors above; one.o (script
+    with `KEEP(*(.eh_frame .eh_frame.*))`, one `X86_64_UNWIND` section)
+    printed `5 -1`.
+  - After: two.o printed `5 -1` at GOMAXPROCS 1 and 4, the panic caught.
+  - Negative controls (`neg-amd64.sh`, `drop.py`): without Rust's table
+    (0x19c38 bytes) the panic aborted with `fatal runtime error: failed to
+    initiate panic, error 5`; without libgcc_eh's (0xf4c bytes) it aborted
+    with SIGABRT.
+- `go vet ./...` and `go test -count=1 ./...` passed with Go 1.26.11 and
+  1.27.4 (13 packages with tests each). Bazel was not run.
+
+Not run: loong64, ppc64le and 386, and native amd64 hardware. Shared-object
+input keeps its single `unwind_so` table and is unchanged.
+
+Scratch: `.work/ehframe2/`.
