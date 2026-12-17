@@ -9293,3 +9293,73 @@ shadow stack, indirect branch tracking, BTI guarded pages or load-time ISA
 check, as for any Go program.
 
 Scratch: `.work/gnuprop/`.
+
+## 2026-12-18: State the oldest glibc a Linux package needs
+
+Problem. A smaller observation of the external hand-off: with
+`-linux-max-symbol-version GLIBC_2.17`, Bao listed the imports that stay
+unversioned (9 in their build) and said the target must provide them, but not
+what that means. The strong ones included `_dl_find_object` (2.35) and
+`fstat64` (2.33); the program ran on Debian 12 and 13 and stopped on Debian 11
+and Ubuntu 20.04 with `undefined symbol: fstat64`. They asked for the
+resulting minimum in one line.
+
+Change. `requiredVersions` (`linuxelf/versions.go`) computes, per version
+namespace, the newest version the imports need, and the imports at that
+version. The plan and manifest record it as `linux_required_symbol_versions`,
+and translation prints `the target needs GLIBC_2.35 or later
+(_dl_find_object)`, with up to three imports per version, whether or not a
+cap is given. An import counts when a relocation in the translated images
+still refers to it after binding (Go's linker cannot import it weakly), or
+when it is strong (an init-time fixup panics without it). A weak import
+reached only through fixups binds 0 and does not count. A versioned import
+needs its version; an unversioned one above the cap needs the oldest version
+that defines it. Go's linker may drop code that refers to an import, so the
+line is an upper bound. Docs: `docs/linux.md` "Imports and symbol versions".
+
+Tests. `TestRequiredVersions`: strong, weak fixup-only and weak referenced
+imports, ties, an unversioned import above the cap, `GLIBC_PRIVATE`, and
+namespace order (GLIBC before GLIBCXX).
+
+Verification (`.work/glibcfloor/build.sh` in `bao-cpp-cross:20261108`,
+arm64, glibc 2.41, rustc 1.99.1; `run.sh` on local arm64 images). Input: a
+Rust staticlib whose `tiny_call` reads `/proc/self/exe`'s size and catches a
+panic, `ld -r` with `libgcc_eh.a`, translated with the default versions and
+with `GLIBC_2.17`; consumer Go 1.26.11 printing `Call(4), Call(-1)`. Before:
+bao at 7f1a1a2 (#60); after: this change; both built with Go 1.27.4. The
+packages are the same except the manifest.
+
+- Before, default: no floor line; `readelf -V` of the program shows
+  `GLIBC_2.33`, `GLIBC_2.34`, `GLIBC_2.35`.
+- Before, capped: 13 unversioned imports (`__cxa_thread_atexit_impl@2.18`
+  through `pidfd_spawnp@2.39`); the program needs only `GLIBC_2.17` nodes.
+- After, both: `the target needs GLIBC_2.35 or later (_dl_find_object)`. The
+  2.39 `pidfd_*` imports are weak and reached through fixups, so they do not
+  count.
+
+| Target libc (image) | Newest GLIBC node | default | capped |
+| --- | --- | --- | --- |
+| 2.28 (debian:buster) | 2.28 | `version GLIBC_2.34 not found` | `undefined symbol: gettid` |
+| 2.34 (amazoncorretto:21, Amazon Linux 2023) | 2.35 | `5 -1` | `5 -1` |
+| 2.35 (gvisor.dev/images/default) | 2.35 | `5 -1` | `5 -1` |
+| 2.36 (dotnet/sdk:8.0, Debian 12) | 2.36 | `5 -1` | `5 -1` |
+| 2.41 (debian:trixie) | 2.41 | `5 -1` | `5 -1` |
+
+Amazon Linux 2023's glibc 2.34 backports the `GLIBC_2.35` node and
+`_dl_find_object`, so the line names version nodes rather than releases. A
+trivial C `add` built with `bao build` now prints `GLIBC_2.34 or later
+(pthread_getspecific, pthread_key_create, pthread_setspecific)`: Bao's own
+runtime binds those at their 2.34 default unless capped.
+
+`go vet ./...` and `go test -count=1 ./...` passed with Go 1.26.11 and 1.27.4.
+The bao-verify suites were not rerun: the change adds a manifest field and a
+line of output and does not change the package.
+
+Limits. No local image has a newest GLIBC node between 2.29 and 2.34, so the
+floor was shown not to be too high but not shown to be tight from below. The
+local `ubuntu:20.04` image is ppc64le and was skipped. The line counts only
+Bao's imports: Go's runtime and other cgo packages in the program add their
+own. With lazy binding a missing function fails only when called, so a program
+can start on an older target and fail later, as the hand-off's did.
+
+Scratch: `.work/glibcfloor/`.

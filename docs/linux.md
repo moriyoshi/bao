@@ -135,8 +135,21 @@ per namespace such as `GLIBCXX_3.4.19`, or `"max_symbol_versions"` in the
 `linux` config section). Imports then bind the newest version at or below the
 cap. An import with no such version stays unversioned and is printed, and
 `linux_imports_above_version_cap` in bao-manifest.json lists it. The result
-loads on an older glibc, but fails if that import is bound there. Read that
-list before relying on the cap:
+loads on an older glibc, but fails if that import is bound there.
+
+Translation prints the resulting floor in one line, such as
+`the target needs GLIBC_2.35 or later (_dl_find_object)`: for each version
+namespace, the newest version that an import needs, with the imports that need
+it. bao-manifest.json records it as `linux_required_symbol_versions`. An
+import counts when the translated code still refers to it, because Go's linker
+cannot import it weakly, or when it is strong; a weak import that Bao binds at
+package initialization does not count, because it binds 0 on a target without
+it. A versioned import needs its version, and an unversioned one above the cap
+needs the oldest version that defines it. Go's linker may drop code that refers
+to an import, so the floor is the most the package can need. It names version
+nodes, not releases: a distribution may backport a node, as Amazon Linux 2023's
+glibc 2.34 defines `GLIBC_2.35` and `_dl_find_object`. Read the list of
+unversioned imports before relying on the cap:
 
 - bao's own TLS runtime calls `__cxa_thread_atexit_impl`, from glibc 2.18,
   the first time a thread uses native TLS, and aborts if it fails. An image
