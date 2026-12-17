@@ -43,28 +43,28 @@ type frameTable struct {
 func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 	n := len(m.sections)
 	live := make([]bool, n)
-	defs := map[string]uint16{}
+	defs := map[string]uint32{}
 	for _, s := range m.symbols {
-		if s.sect != 0 && s.sect < uint16(elf.SHN_LORESERVE) && s.name != "" && elf.ST_BIND(s.info) != elf.STB_LOCAL {
+		if s.sect != 0 && s.sect < shnLoReserve && s.name != "" && elf.ST_BIND(s.info) != elf.STB_LOCAL {
 			defs[s.name] = s.sect
 		}
 	}
-	frames := map[uint16]*frameTable{}
+	frames := map[uint32]*frameTable{}
 	for i, s := range m.sections {
 		if s.flags&elf.SHF_ALLOC != 0 && s.name == ".eh_frame" {
-			frames[uint16(i)] = parseFrameTable(s)
+			frames[uint32(i)] = parseFrameTable(s)
 		}
 	}
-	var work []uint16
-	mark := func(i uint16) {
+	var work []uint32
+	mark := func(i uint32) {
 		if int(i) < n && !live[i] {
 			live[i] = true
 			work = append(work, i)
 		}
 	}
-	target := func(sym uint32) (uint16, bool) {
+	target := func(sym uint32) (uint32, bool) {
 		s := m.symbols[sym]
-		if s.sect != 0 && s.sect < uint16(elf.SHN_LORESERVE) {
+		if s.sect != 0 && s.sect < shnLoReserve {
 			return s.sect, true
 		}
 		if s.sect == 0 && s.name != "" {
@@ -73,8 +73,8 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 		}
 		return 0, false
 	}
-	var liveEntry func(self uint16, f *frameTable, e int)
-	liveEntry = func(self uint16, f *frameTable, e int) {
+	var liveEntry func(self uint32, f *frameTable, e int)
+	liveEntry = func(self uint32, f *frameTable, e int) {
 		if f.live[e] {
 			return
 		}
@@ -92,10 +92,10 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 	}
 	// owned lists, per section, the FDEs that describe code in it.
 	type fde struct {
-		self uint16
+		self uint32
 		e    int
 	}
-	owned := map[uint16][]fde{}
+	owned := map[uint32][]fde{}
 	var unowned []fde
 	for self, f := range frames {
 		if f.pinned {
@@ -105,7 +105,7 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 			if en.cie < 0 {
 				continue
 			}
-			owner, found := uint16(0), false
+			owner, found := uint32(0), false
 			for _, ri := range en.relocs {
 				r := m.sections[self].relocs[ri]
 				if r.off != en.start+8 {
@@ -127,13 +127,13 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 		if s.flags&elf.SHF_ALLOC == 0 {
 			continue
 		}
-		if _, ok := frames[uint16(i)]; ok {
+		if _, ok := frames[uint32(i)]; ok {
 			continue
 		}
 		if s.typ != elf.SHT_PROGBITS && s.typ != elf.SHT_NOBITS || s.flags&shfGNURetain != 0 ||
 			s.name == ".init" || s.name == ".fini" || strings.HasPrefix(s.name, ".ctors") || strings.HasPrefix(s.name, ".dtors") ||
 			strings.HasPrefix(s.name, ".init_array") || strings.HasPrefix(s.name, ".fini_array") || strings.HasPrefix(s.name, ".preinit_array") {
-			mark(uint16(i))
+			mark(uint32(i))
 		}
 	}
 	for name := range roots {
@@ -178,19 +178,19 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 		if s.flags&elf.SHF_ALLOC == 0 || live[i] {
 			continue
 		}
-		if f, ok := frames[uint16(i)]; ok && f.live != nil {
+		if f, ok := frames[uint32(i)]; ok && f.live != nil {
 			if place, kept := f.rewrite(s); kept {
 				// Symbols in the table, such as AArch64 $d mapping
 				// symbols, move with their entry or go with it.
 				for j := range m.symbols {
 					sym := &m.symbols[j]
-					if sym.sect != uint16(i) || elf.ST_TYPE(sym.info) == elf.STT_SECTION {
+					if sym.sect != uint32(i) || elf.ST_TYPE(sym.info) == elf.STT_SECTION {
 						continue
 					}
 					if v, ok := place(sym.value); ok {
 						sym.value = v
 					} else {
-						*sym = symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: uint16(i)}
+						*sym = symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: uint32(i)}
 					}
 				}
 				continue
@@ -198,10 +198,10 @@ func dropUnusedSections(m *image, roots map[string]bool) (int, uint64) {
 		}
 		count++
 		size += s.size
-		*s = section{name: fmt.Sprintf(".bao.unused.%d", i), typ: elf.SHT_PROGBITS, align: 1}
+		*s = section{name: fmt.Sprintf(".bao.unused.%d", i), typ: elf.SHT_PROGBITS, align: 1, unused: true}
 		for j := range m.symbols {
-			if m.symbols[j].sect == uint16(i) {
-				m.symbols[j] = symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: uint16(i)}
+			if m.symbols[j].sect == uint32(i) {
+				m.symbols[j] = symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: uint32(i)}
 			}
 		}
 	}

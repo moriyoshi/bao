@@ -91,7 +91,7 @@ func TestBindI386(t *testing.T) {
 	g := func(off uint64, sym uint32, typ elf.R_386, add int64) reloc {
 		return reloc{off: off, sym: sym, typ: elf.R_AARCH64(typ), add: add}
 	}
-	global := func(name string, sect uint16, typ elf.SymType) symbol {
+	global := func(name string, sect uint32, typ elf.SymType) symbol {
 		return symbol{name: name, info: byte(elf.STB_GLOBAL)<<4 | byte(typ), sect: sect}
 	}
 	m := i386Image(text, []reloc{g(2, 1, elf.R_386_GOTPC, 2), g(8, 2, elf.R_386_GOT32X, 0), g(14, 3, elf.R_386_GOT32X, 0), g(19, 3, elf.R_386_PC32, -4), g(24, 4, elf.R_386_PLT32, -4), g(30, 4, elf.R_386_GOT32, 0)},

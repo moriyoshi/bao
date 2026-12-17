@@ -219,6 +219,24 @@ bao-manifest.json records the count and size as `unused_sections_dropped` and
 keep every section, because a linked library resolved most references without
 relocations.
 
+Go's ELF loader reads at most 65,279 sections per object and no extended section
+numbering, but a Rust library puts each function in its own section, so its
+archive can have several hundred thousand. Bao reads inputs of any size (extended
+numbering, with `SHT_SYMTAB_SHNDX`). When the translated object would exceed the
+limit, after unused sections are dropped, Bao removes the relocation tables and
+emptied sections it would otherwise keep as placeholders, and then merges
+allocated sections of one kind, type and flags as a linker script would:
+`.text.*` into `.text`, and likewise `.rodata`, `.data.rel.ro`, `.data`, `.bss`,
+`.tdata`, `.tbss` and `.gcc_except_table`. Each merged section keeps its
+alignment, and merged code keeps Go's function alignment (32 bytes on amd64, 16
+elsewhere), so Go's function table sees the same spacing as with separate
+sections. A relocation against a merged section's section symbol moves its
+offset into the addend. `.eh_frame`, initializer tables and other sections are
+not merged. bao-manifest.json records `merged_sections`. If the object is still
+too large, translation fails with the input and output counts; merge sections
+with an `ld -r` script before Bao. With `-v`, the `limits` line for such an input
+says it is over the limit and a second line checks the package's largest object.
+
 Conditional and test-bit branches (`R_AARCH64_CONDBR19`,
 `R_AARCH64_TSTBR14`), which Go's linker does not apply, are resolved during
 translation when the target is in the same section; other targets fail

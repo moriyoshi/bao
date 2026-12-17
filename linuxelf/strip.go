@@ -65,10 +65,10 @@ func stripSections(input []byte, what string, drop func(string) bool, debug bool
 		}
 	}
 	sections := []section{{}}
-	indices := make([]uint16, len(m.sections))
+	indices := make([]uint32, len(m.sections))
 	for i := 1; i < len(m.sections); i++ {
 		if !removed[i] {
-			indices[i] = uint16(len(sections))
+			indices[i] = uint32(len(sections))
 			sections = append(sections, m.sections[i])
 		}
 	}
@@ -79,7 +79,7 @@ func stripSections(input []byte, what string, drop func(string) bool, debug bool
 		if debug && elf.ST_TYPE(s.info) == elf.STT_FILE {
 			continue
 		}
-		if s.sect != 0 && s.sect < uint16(elf.SHN_LORESERVE) {
+		if s.sect != 0 && s.sect < shnLoReserve {
 			if int(s.sect) >= len(removed) {
 				return nil, 0, 0, fmt.Errorf("%s strip: invalid native symbol section", what)
 			}

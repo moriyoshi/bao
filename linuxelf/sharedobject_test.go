@@ -481,7 +481,7 @@ func TestMergeKeepsRelocatableInputReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := d.m.sections[sections]
-	if g.name != ".text" || d.m.symbols[g.relocs[0].sym].name != "fn" || d.m.symbols[symbols].sect != uint16(sections) {
+	if g.name != ".text" || d.m.symbols[g.relocs[0].sym].name != "fn" || d.m.symbols[symbols].sect != uint32(sections) {
 		t.Fatal("merged references renumbered incorrectly")
 	}
 	dup := &image{sections: []section{{}, {name: ".text", flags: elf.SHF_ALLOC}}, symbols: []symbol{{}, {name: "fn", info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_FUNC), sect: 1}}}

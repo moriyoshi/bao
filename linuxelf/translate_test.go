@@ -298,7 +298,7 @@ func TestTLSTemplatePointerOnDynamicTLSTargets(t *testing.T) {
 }
 
 func TestUnreferencedLocalAbsoluteSymbolIsRetired(t *testing.T) {
-	abs := symbol{name: "mixin", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_NOTYPE), sect: uint16(elf.SHN_ABS), value: 0x1234}
+	abs := symbol{name: "mixin", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_NOTYPE), sect: shnAbs, value: 0x1234}
 	text := section{name: ".text", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_EXECINSTR, align: 4, size: 8, data: make([]byte, 8)}
 	m := &image{sections: []section{{}, text}, symbols: []symbol{{}, abs}}
 	if err := normalizeSymbols(m); err != nil || m.symbols[1].sect != 0 || m.symbols[1].name == "mixin" {
@@ -415,7 +415,7 @@ func TestTextAlignmentBeyondGoLinkerLimit(t *testing.T) {
 func TestCommonSymbolsAllocated(t *testing.T) {
 	text := section{name: ".text", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_EXECINSTR, align: 4, size: 8, data: make([]byte, 8), relocs: []reloc{{off: 0, sym: 1, typ: elf.R_AARCH64_ABS64}}}
 	common := func(name string, align, size uint64) symbol {
-		return symbol{name: name, info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_OBJECT), other: byte(elf.STV_HIDDEN), sect: uint16(elf.SHN_COMMON), value: align, size: size}
+		return symbol{name: name, info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_OBJECT), other: byte(elf.STV_HIDDEN), sect: shnCommon, value: align, size: size}
 	}
 	m := &image{sections: []section{{}, text}, symbols: []symbol{{}, common("OPENSSL_ia32cap_P", 16, 40), common("tiny", 1, 3), common("wide", 64, 8)}}
 	if err := normalizeSymbols(m); err != nil {
@@ -427,7 +427,7 @@ func TestCommonSymbolsAllocated(t *testing.T) {
 	}
 	for i, want := range []uint64{0, 40, 64} {
 		s := m.symbols[i+1]
-		if s.sect != uint16(len(m.sections)-1) || s.value != want || s.other != byte(elf.STV_HIDDEN) || elf.ST_BIND(s.info) != elf.STB_GLOBAL {
+		if s.sect != uint32(len(m.sections)-1) || s.value != want || s.other != byte(elf.STV_HIDDEN) || elf.ST_BIND(s.info) != elf.STB_GLOBAL {
 			t.Errorf("%s = %+v, want offset %d", s.name, s, want)
 		}
 	}

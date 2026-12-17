@@ -108,6 +108,9 @@ type Plan struct {
 	// size; see dropUnusedSections.
 	UnusedSections int    `json:"unused_sections_dropped,omitempty"`
 	UnusedBytes    uint64 `json:"unused_bytes_dropped,omitempty"`
+	// MergedSections counts the sections combined with others of their kind
+	// to stay within SectionLimit; see reduceSections.
+	MergedSections int `json:"merged_sections,omitempty"`
 	// ImportsAboveVersionCap lists, as NAME@OLDEST, the imports with no version
 	// at or below their -linux-max-symbol-version cap; they stay unversioned.
 	ImportsAboveVersionCap []string          `json:"linux_imports_above_version_cap,omitempty"`
@@ -119,7 +122,7 @@ type Plan struct {
 func (p *Plan) Runtime(name string) string { return p.Namespace + name }
 
 // addTLSDescriptor names the descriptor at off in m's section sect.
-func (p *Plan) addTLSDescriptor(m *image, sect uint16, off uint64) {
+func (p *Plan) addTLSDescriptor(m *image, sect uint32, off uint64) {
 	name := fmt.Sprintf("%stls_slot_%d", p.Namespace, len(p.TLSDescriptorSymbols))
 	m.addSymbol(name, sect, off, 2*m.ptrSize())
 	p.TLSDescriptorSymbols = append(p.TLSDescriptorSymbols, name)
@@ -431,6 +434,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 			return nil, err
 		}
 	}
+	inputSections := len(main.sections)
 	runtimeData := runtimeObject
 	switch main.effectiveMachine() {
 	case elf.EM_X86_64:
@@ -466,6 +470,9 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 			}
 		}
 		p.UnusedSections, p.UnusedBytes = dropUnusedSections(main, roots)
+		if p.MergedSections, err = reduceSections(main); err != nil {
+			return nil, err
+		}
 	}
 	images := []*image{main, helper}
 	defined := map[string]bool{}
@@ -568,7 +575,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 				if finalizer {
 					name = fmt.Sprintf("%sfinis_%d_%d", p.Namespace, oi, si)
 				}
-				m.addSymbol(name, uint16(si), 0, s.size)
+				m.addSymbol(name, uint32(si), 0, s.size)
 				table := Table{Symbol: name, Count: int(s.size / m.ptrSize()), Priority: priority}
 				if finalizer {
 					p.Finalizers = append(p.Finalizers, table)
@@ -596,7 +603,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 				// example LLVM's SHT_X86_64_UNWIND one beside GCC's
 				// PROGBITS one after ld -r; each is a separate table.
 				name := fmt.Sprintf("%sunwind_%d_%d", p.Namespace, oi, si)
-				m.addSymbol(name, uint16(si), 0, s.size)
+				m.addSymbol(name, uint32(si), 0, s.size)
 				p.Unwind = append(p.Unwind, name)
 			}
 			s = &m.sections[si]
@@ -649,6 +656,9 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 		p.StaticTLS = &module
 	}
 	for i, m := range images {
+		if n := outputSections(m); n > SectionLimit {
+			return nil, &SectionLimitError{Input: inputSections, Output: n}
+		}
 		b, err := m.encode()
 		if err != nil {
 			return nil, err
@@ -665,10 +675,10 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 // zero-filled section, aligned as its value requests, as a final link
 // allocates commons in .bss. Binding and visibility are kept.
 func allocateCommons(m *image) error {
-	var bss uint16
+	var bss uint32
 	for i := 1; i < len(m.symbols); i++ {
 		s := &m.symbols[i]
-		if s.sect != uint16(elf.SHN_COMMON) {
+		if s.sect != shnCommon {
 			continue
 		}
 		align := max(s.value, 1)
@@ -704,10 +714,10 @@ func normalizeSymbols(m *image) error {
 	for i := 1; i < len(m.symbols); i++ {
 		s := &m.symbols[i]
 		typ := elf.ST_TYPE(s.info)
-		if s.sect >= uint16(elf.SHN_LORESERVE) {
+		if s.sect >= shnLoReserve {
 			// Assembler constants such as OpenSSL perlasm's `mixin` are
 			// local absolute symbols that no code or data refers to.
-			unused := elf.ST_BIND(s.info) == elf.STB_LOCAL && s.sect == uint16(elf.SHN_ABS) && !referenced[uint32(i)]
+			unused := elf.ST_BIND(s.info) == elf.STB_LOCAL && s.sect == shnAbs && !referenced[uint32(i)]
 			if typ == elf.STT_FILE || unused {
 				s.info = byte(elf.STB_LOCAL)<<4 | byte(elf.STT_NOTYPE)
 				s.name = "$d.bao.ignored"
@@ -715,7 +725,7 @@ func normalizeSymbols(m *image) error {
 				s.value = 0
 				continue
 			}
-			if s.sect == uint16(elf.SHN_ABS) && referenced[uint32(i)] {
+			if s.sect == shnAbs && referenced[uint32(i)] {
 				return fmt.Errorf("unsupported relocation against absolute symbol %s", s.name)
 			}
 			return fmt.Errorf("unsupported absolute or extended-index symbol %s", s.name)
@@ -792,7 +802,7 @@ func validateFrames(b []byte) error {
 }
 
 func (p *Plan) lowerTLS(m *image) error {
-	offsets := map[uint16]uint64{}
+	offsets := map[uint32]uint64{}
 	alignment := uint64(8)
 	var template []byte
 	for i, s := range m.sections {
@@ -806,7 +816,7 @@ func (p *Plan) lowerTLS(m *image) error {
 		for uint64(len(template))%s.align != 0 {
 			template = append(template, 0)
 		}
-		offsets[uint16(i)] = uint64(len(template))
+		offsets[uint32(i)] = uint64(len(template))
 		if s.typ == elf.SHT_NOBITS {
 			template = append(template, make([]byte, s.size)...)
 		} else {
@@ -918,10 +928,10 @@ func (p *Plan) lowerTLS(m *image) error {
 // them onto the native template: the Go linker, or the import fixup pass that
 // runs before native code, writes each pointer before any thread copies it.
 // A pointer to TLS would need a per-thread value, so it is rejected.
-func moveTemplateRelocs(m *image, offsets map[uint16]uint64, template uint16) error {
+func moveTemplateRelocs(m *image, offsets map[uint32]uint64, template uint32) error {
 	abs := uint32(m.absReloc())
 	for si := range m.sections {
-		base, ok := offsets[uint16(si)]
+		base, ok := offsets[uint32(si)]
 		if !ok {
 			continue
 		}
@@ -949,7 +959,7 @@ func moveTemplateRelocs(m *image, offsets map[uint16]uint64, template uint16) er
 // test-bit (TBZ/TBNZ) branch relocations. Hand-written assembly such as
 // OpenSSL's uses them against symbols in the same section, where the
 // displacement is already final; resolve those in place.
-func resolveShortBranch(m *image, si uint16, r reloc) error {
+func resolveShortBranch(m *image, si uint32, r reloc) error {
 	s := &m.sections[si]
 	sym := m.symbols[r.sym]
 	bits, opcode, opmask := 19, uint32(0x54000000), uint32(0xff000010) // B.cond
@@ -1054,7 +1064,7 @@ func (p *Plan) bind(images []*image, index map[string]string) error {
 			var out []reloc
 			for _, r := range s.relocs {
 				if r.typ == elf.R_AARCH64_CONDBR19 || r.typ == elf.R_AARCH64_TSTBR14 {
-					if err := resolveShortBranch(m, uint16(si), r); err != nil {
+					if err := resolveShortBranch(m, uint32(si), r); err != nil {
 						return err
 					}
 					continue
@@ -1185,7 +1195,7 @@ func (p *Plan) importFixup(m *image, si int, r reloc, b Import) error {
 		p.Fixups = append(p.Fixups, Fixup{Location: p.SharedObject.BaseSymbol, Offset: r.off, Import: b.Local, Addend: r.add})
 	} else {
 		name := fmt.Sprintf("%sfixup_%d", p.Namespace, len(p.Fixups))
-		m.addSymbol(name, uint16(si), r.off, word)
+		m.addSymbol(name, uint32(si), r.off, word)
 		p.Fixups = append(p.Fixups, Fixup{Location: name, Import: b.Local, Addend: r.add})
 	}
 	m.putPtr(s.data[r.off:], 0)

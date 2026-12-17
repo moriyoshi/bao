@@ -24,7 +24,7 @@ func (p *Plan) lowerTLSForMachine(m *image) error {
 }
 
 func (p *Plan) lowerDynamicTLS(m *image) error {
-	offsets := map[uint16]uint64{}
+	offsets := map[uint32]uint64{}
 	alignment := uint64(8)
 	var template []byte
 	for i, s := range m.sections {
@@ -38,7 +38,7 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 		for uint64(len(template))%s.align != 0 {
 			template = append(template, 0)
 		}
-		offsets[uint16(i)] = uint64(len(template))
+		offsets[uint32(i)] = uint64(len(template))
 		if s.typ == elf.SHT_NOBITS {
 			template = append(template, make([]byte, s.size)...)
 		} else {
@@ -357,9 +357,9 @@ func (p *Plan) lowerDynamicTLS(m *image) error {
 	return nil
 }
 
-func (p *Plan) anchor(m *image, oi int, sect uint16) string {
+func (p *Plan) anchor(m *image, oi int, sect uint32) string {
 	if m.anchors == nil {
-		m.anchors = map[uint16]string{}
+		m.anchors = map[uint32]string{}
 	}
 	if name, ok := m.anchors[sect]; ok {
 		return name
@@ -380,7 +380,7 @@ func (p *Plan) localDifference(m *image, oi, si int, off uint64, a, b uint32, ad
 		return fmt.Errorf("native difference needs defined section symbols")
 	}
 	name := fmt.Sprintf("%slocal_fixup_%d", p.Namespace, len(p.LocalFixups))
-	m.addSymbol(name, uint16(si), off, uint64(width))
+	m.addSymbol(name, uint32(si), off, uint64(width))
 	target := p.anchor(m, oi, to.sect)
 	subtract := p.anchor(m, oi, from.sect)
 	p.LocalFixups = append(p.LocalFixups, LocalFixup{Location: name, Target: target, Subtract: subtract, Addend: add + int64(to.value) - int64(from.value), Width: width})
@@ -431,7 +431,7 @@ func (p *Plan) normalizeCross(m *image, oi int) error {
 				if m.effectiveMachine() == elf.EM_LOONGARCH && elf.R_LARCH(r.typ) == elf.R_LARCH_32_PCREL {
 					width = 4
 				}
-				place := m.addSymbol(fmt.Sprintf("%spcrel_%d", p.Namespace, len(p.LocalFixups)), uint16(si), r.off, uint64(width))
+				place := m.addSymbol(fmt.Sprintf("%spcrel_%d", p.Namespace, len(p.LocalFixups)), uint32(si), r.off, uint64(width))
 				if err := p.localDifference(m, oi, si, r.off, r.sym, place, r.add, width); err != nil {
 					return err
 				}
@@ -714,7 +714,7 @@ func (p *Plan) bindCross(images []*image, index map[string]string) error {
 // Internal branch labels must remain relocation identities without contributing
 // thousands of zero-length entries to Go's native function table.
 func dropTextLabels(m *image) {
-	anchors := map[uint16]uint32{}
+	anchors := map[uint32]uint32{}
 	for i, s := range m.symbols {
 		if elf.ST_TYPE(s.info) == elf.STT_SECTION {
 			anchors[s.sect] = uint32(i)

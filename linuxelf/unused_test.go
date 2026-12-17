@@ -29,11 +29,13 @@ const testFDEPCBegin = 20 + 8
 
 func TestDropUnusedSections(t *testing.T) {
 	text := elf.SHF_ALLOC | elf.SHF_EXECINSTR
-	global := func(name string, sect uint16) symbol {
+	global := func(name string, sect uint32) symbol {
 		return symbol{name: name, info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_FUNC), sect: sect, size: 4}
 	}
-	sectionSym := func(i uint16) symbol { return symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: i} }
-	mapping := func(off uint64) symbol { return symbol{name: "$d", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_NOTYPE), sect: 6, value: off} }
+	sectionSym := func(i uint32) symbol { return symbol{info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_SECTION), sect: i} }
+	mapping := func(off uint64) symbol {
+		return symbol{name: "$d", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_NOTYPE), sect: 6, value: off}
+	}
 	pcrel := elf.R_AARCH64_PREL32
 	build := func() *image {
 		return &image{machine: elf.EM_AARCH64, sections: []section{

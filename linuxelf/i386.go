@@ -92,7 +92,7 @@ func (p *Plan) bindI386(images []*image, index map[string]string) error {
 	}
 	for oi, m := range images {
 		cells := map[uint32]uint32{} // symbol index to its pointer cell symbol
-		var cellSect uint16
+		var cellSect uint32
 		cell := func(sym uint32, value func(*section, uint64)) uint32 {
 			if c, ok := cells[sym]; ok {
 				return c
@@ -255,7 +255,7 @@ func validateI386TLSDescriptorCall(s *section, r reloc, symbols []symbol) error 
 
 // foldI386TLSOffset writes x@dtpoff, the offset of x in this image's TLS
 // block, which LD and GNU2 local-dynamic code add to the block base.
-func foldI386TLSOffset(s *section, r reloc, symbols []symbol, offsets map[uint16]uint64, size uint64) error {
+func foldI386TLSOffset(s *section, r reloc, symbols []symbol, offsets map[uint32]uint64, size uint64) error {
 	sym := symbols[r.sym]
 	base, ok := offsets[sym.sect]
 	value := int64(base+sym.value) + r.add

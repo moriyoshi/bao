@@ -49,7 +49,7 @@ func TestStripELFDebugPreservesRuntimeAndIndices(t *testing.T) {
 
 func TestStripELFFileSymbolWithoutDebugSections(t *testing.T) {
 	m := tlsFixture()
-	m.symbols = append(m.symbols, symbol{name: "/private/source/path.c", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_FILE), sect: uint16(elf.SHN_ABS)})
+	m.symbols = append(m.symbols, symbol{name: "/private/source/path.c", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_FILE), sect: shnAbs})
 	original, err := m.encode()
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +69,7 @@ func TestStripELFFileSymbolWithoutDebugSections(t *testing.T) {
 
 func TestStripELFBitcodeKeepsDebugAndRuntime(t *testing.T) {
 	bitcode := []byte("BC\xc0\xdeEMBEDDED-LLVM-BITCODE")
-	m := &image{machine: elf.EM_AARCH64, sections: []section{{}, {name: ".text", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_EXECINSTR, align: 4, size: 4, data: []byte{0xc0, 0x03, 0x5f, 0xd6}}, {name: ".llvmbc", typ: elf.SHT_PROGBITS, flags: elf.SectionFlag(0x80000000), align: 1, size: uint64(len(bitcode)), data: bitcode}, {name: ".llvmcmd", typ: elf.SHT_PROGBITS, flags: elf.SectionFlag(0x80000000), align: 1, size: 3, data: []byte("-O3")}, {name: ".debug_info", typ: elf.SHT_PROGBITS, align: 1, size: 5, data: []byte("DEBUG")}, {name: ".data", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE, align: 8, size: 8, data: make([]byte, 8), relocs: []reloc{{off: 0, sym: 1, typ: elf.R_AARCH64(elf.R_AARCH64_ABS64)}}}}, symbols: []symbol{{}, {name: "native_fn", info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_FUNC), sect: 1, size: 4}, {name: "llvm.embedded.module", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_OBJECT), sect: 2, size: uint64(len(bitcode))}, {name: "source.c", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_FILE), sect: uint16(elf.SHN_ABS)}}}
+	m := &image{machine: elf.EM_AARCH64, sections: []section{{}, {name: ".text", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_EXECINSTR, align: 4, size: 4, data: []byte{0xc0, 0x03, 0x5f, 0xd6}}, {name: ".llvmbc", typ: elf.SHT_PROGBITS, flags: elf.SectionFlag(0x80000000), align: 1, size: uint64(len(bitcode)), data: bitcode}, {name: ".llvmcmd", typ: elf.SHT_PROGBITS, flags: elf.SectionFlag(0x80000000), align: 1, size: 3, data: []byte("-O3")}, {name: ".debug_info", typ: elf.SHT_PROGBITS, align: 1, size: 5, data: []byte("DEBUG")}, {name: ".data", typ: elf.SHT_PROGBITS, flags: elf.SHF_ALLOC | elf.SHF_WRITE, align: 8, size: 8, data: make([]byte, 8), relocs: []reloc{{off: 0, sym: 1, typ: elf.R_AARCH64(elf.R_AARCH64_ABS64)}}}}, symbols: []symbol{{}, {name: "native_fn", info: byte(elf.STB_GLOBAL)<<4 | byte(elf.STT_FUNC), sect: 1, size: 4}, {name: "llvm.embedded.module", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_OBJECT), sect: 2, size: uint64(len(bitcode))}, {name: "source.c", info: byte(elf.STB_LOCAL)<<4 | byte(elf.STT_FILE), sect: shnAbs}}}
 	original, err := m.encode()
 	if err != nil {
 		t.Fatal(err)
