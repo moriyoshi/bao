@@ -158,3 +158,80 @@ func nameMovedLibraries(imports []Import, caps map[string]symbolVersion) {
 		}
 	}
 }
+
+// RequiredVersion is the newest symbol version of one namespace, such as
+// GLIBC_2.35, that the target must define for a translated image to load and
+// initialize, and the imports that need it.
+type RequiredVersion struct {
+	Version string   `json:"version"`
+	Imports []string `json:"imports"`
+}
+
+// requiredVersions finds, per version namespace, the newest version that the
+// imports need. An import counts when the images' code still refers to it
+// after binding, because Go's linker resolves such a reference at load time
+// and cannot record it as weak, or when it is strong, because an init-time
+// fixup panics without it. A weak import reached only through fixups binds 0
+// on a target that lacks it and does not count. A versioned import needs its
+// version; an unversioned one above its cap (above, as NAME@OLDEST) needs the
+// oldest version that defines it. Go's linker may drop code that refers to an
+// import, so the result is the most the package can need.
+func requiredVersions(images []*image, imports []Import, above []string) []RequiredVersion {
+	referenced := map[string]bool{}
+	for _, m := range images {
+		for _, s := range m.sections {
+			if s.flags&elf.SHF_ALLOC == 0 {
+				continue
+			}
+			for _, r := range s.relocs {
+				if r.typ != 0 && int(r.sym) < len(m.symbols) {
+					referenced[m.symbols[r.sym].name] = true
+				}
+			}
+		}
+	}
+	oldest := map[string]string{}
+	for _, a := range above {
+		if i := strings.LastIndexByte(a, '@'); i > 0 {
+			oldest[a[:i]] = a[i+1:]
+		}
+	}
+	type newest struct {
+		v       symbolVersion
+		name    string
+		imports []string
+	}
+	spaces := map[string]*newest{}
+	for _, b := range imports {
+		if b.Weak && !referenced[b.Local] {
+			continue
+		}
+		name := b.Version
+		if name == "" {
+			name = oldest[b.Remote]
+		}
+		v, ok := parseSymbolVersion(name)
+		if !ok {
+			continue
+		}
+		n := spaces[v.space]
+		switch {
+		case n == nil || n.v.less(v):
+			spaces[v.space] = &newest{v, name, []string{b.Remote}}
+		case !v.less(n.v):
+			n.imports = append(n.imports, b.Remote)
+		}
+	}
+	names := make([]string, 0, len(spaces))
+	for space := range spaces {
+		names = append(names, space)
+	}
+	sort.Strings(names)
+	var out []RequiredVersion
+	for _, space := range names {
+		n := spaces[space]
+		sort.Strings(n.imports)
+		out = append(out, RequiredVersion{Version: n.name, Imports: n.imports})
+	}
+	return out
+}

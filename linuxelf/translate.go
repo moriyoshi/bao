@@ -116,10 +116,14 @@ type Plan struct {
 	PropertyNotes int `json:"property_notes_dropped,omitempty"`
 	// ImportsAboveVersionCap lists, as NAME@OLDEST, the imports with no version
 	// at or below their -linux-max-symbol-version cap; they stay unversioned.
-	ImportsAboveVersionCap []string          `json:"linux_imports_above_version_cap,omitempty"`
-	SharedObject           *SharedObject     `json:"shared_object,omitempty"`
-	Artifacts              map[string]string `json:"artifact_sha256"`
-	Objects                [][]byte          `json:"-"`
+	ImportsAboveVersionCap []string `json:"linux_imports_above_version_cap,omitempty"`
+	// RequiredVersions is, per version namespace, the newest symbol version
+	// the target must define, and the imports that need it; see
+	// requiredVersions.
+	RequiredVersions []RequiredVersion `json:"linux_required_symbol_versions,omitempty"`
+	SharedObject     *SharedObject     `json:"shared_object,omitempty"`
+	Artifacts        map[string]string `json:"artifact_sha256"`
+	Objects          [][]byte          `json:"-"`
 }
 
 func (p *Plan) Runtime(name string) string { return p.Namespace + name }
@@ -652,6 +656,7 @@ func TranslateWithOptions(input []byte, sysroot string, exports []string, opts O
 		}
 	}
 	nameMovedLibraries(p.Imports, versionCaps)
+	p.RequiredVersions = requiredVersions(images, p.Imports, p.ImportsAboveVersionCap)
 	if opts.StaticTLS {
 		module, err := StaticTLSStub(p.Arch, p.TLSTemplateSize, p.TLSTemplateAlignment)
 		if err != nil {

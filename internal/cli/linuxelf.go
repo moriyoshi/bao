@@ -93,6 +93,9 @@ func translateELF(args []string, stderr io.Writer) error {
 	if len(p.ImportsAboveVersionCap) != 0 {
 		fmt.Fprintf(stderr, "%d imports have no symbol version at or below -linux-max-symbol-version and stay unversioned, so the target glibc must provide them: %s\n", len(p.ImportsAboveVersionCap), strings.Join(p.ImportsAboveVersionCap, ", "))
 	}
+	if len(p.RequiredVersions) != 0 {
+		fmt.Fprintf(stderr, "the target needs %s\n", requiredVersionsText(p.RequiredVersions))
+	}
 	if len(p.CappedTextAlignments) != 0 {
 		fmt.Fprintf(stderr, "linked %d executable sections below their requested alignment; see linux_capped_text_alignments in bao-manifest.json\n", len(p.CappedTextAlignments))
 	}
@@ -105,6 +108,21 @@ func translateELF(args []string, stderr io.Writer) error {
 		fmt.Fprintf(stderr, "linked %s as one %d-byte image: %d exports, %d function names, pages up to %d bytes\n", name, so.ImageSize, len(so.Exports), so.FunctionSymbols, so.MaxPageSize)
 	}
 	return nil
+}
+
+// requiredVersionsText names each required version with up to three of the
+// imports that need it, such as "GLIBC_2.35 or later (_dl_find_object)".
+func requiredVersionsText(versions []linuxelf.RequiredVersion) string {
+	parts := make([]string, len(versions))
+	for i, v := range versions {
+		names := v.Imports
+		more := ""
+		if len(names) > 3 {
+			names, more = names[:3], fmt.Sprintf(" and %d more", len(v.Imports)-3)
+		}
+		parts[i] = fmt.Sprintf("%s or later (%s%s)", v.Version, strings.Join(names, ", "), more)
+	}
+	return strings.Join(parts, ", ")
 }
 
 // linuxSource generates the Go and assembler sources that bind a translated
