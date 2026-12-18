@@ -164,6 +164,37 @@ func CombineWithArchives(ctx context.Context, run RunFunc, target Target, linker
 			arch = "x86_64"
 		}
 		args = []string{"-r", "-arch", arch, "-platform_version", "macos", minOS, version}
+		// Let ld -r keep MH_SUBSECTIONS_VIA_SYMBOLS where that changes no
+		// input's meaning, so that translation can drop unused code. An input
+		// Bao cannot read or parse is passed as is, for ld to report.
+		flagged, err := os.MkdirTemp(filepath.Dir(output), ".bao-subsections-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(flagged)
+		copies := 0
+		flag := func(path string) (string, error) {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return path, nil
+			}
+			out, n, err := FlagSubsections(data)
+			if err != nil || n == 0 {
+				return path, nil
+			}
+			copies++
+			copyPath := filepath.Join(flagged, fmt.Sprintf("%d-%s", copies, filepath.Base(path)))
+			return copyPath, os.WriteFile(copyPath, out, 0o600)
+		}
+		if input, err = flag(input); err != nil {
+			return err
+		}
+		dependencies = append([]string(nil), dependencies...)
+		for i, path := range dependencies {
+			if dependencies[i], err = flag(path); err != nil {
+				return err
+			}
+		}
 		if len(dependencies) == 0 {
 			args = append(args, "-all_load", input)
 		} else {

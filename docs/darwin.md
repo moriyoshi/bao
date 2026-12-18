@@ -34,6 +34,31 @@ DWARF, and explicitly rejects frameless compact modes or unsupported augmentatio
 Intel data-in-code annotations are retained as provenance while inline jump
 table bytes remain in place.
 
+Translation drops the code and data of the combined object that nothing
+reaches, as ld64's `-dead_strip` does; `ld -r` refuses `-dead_strip`. The unit
+is the atom: in an object with `MH_SUBSECTIONS_VIA_SYMBOLS`, every symbol other
+than an alt entry starts one, and the compiler guarantees that each can move on
+its own. The roots are the exports, the names Bao's runtime calls (such as a
+bundled `__register_frame`), `N_NO_DEAD_STRIP` symbols, and every allocated
+section other than ordinary code and data (initializer tables, TLS, literal
+sections), kept whole, as is a section that a `section$start` or `section$end`
+symbol names. A relocation from a kept atom keeps its target. An `__eh_frame`
+FDE or a `__compact_unwind` record is kept with the function it describes and
+keeps its CIE, LSDA and personality routine. Kept atoms move down within their
+section, keeping their offset modulo the section alignment; a reference written
+as a section-start symbol plus an offset is re-pointed at its target's new
+place.
+
+`ld -r` sets the flag on its output only when every input has it. Before
+combining an archive, Bao sets it on members whose defined symbols all start
+their sections, since each section of such a member is one atom either way;
+compiler_builtins' outline-atomics objects in a Rust staticlib are like this.
+An object that still lacks the flag, such as hand-written assembly with several
+symbols in a section or an object combined without Bao, keeps everything, and
+translation says so. bao-manifest.json records `unused_atoms_dropped`,
+`unused_bytes_dropped` and `unused_unwind_records_dropped`, or why nothing was
+dropped as `unused_collection_skipped`. Dylib input (below) keeps everything.
+
 ## Dylib input
 
 A linked arm64 or x86_64 dylib can be the input instead of objects or an

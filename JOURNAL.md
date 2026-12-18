@@ -9487,3 +9487,118 @@ Not run locally: `linux-amd64-go1.27.5` (no amd64 host), and the jobs under
 real Bazel and `actions/setup-go`.
 
 Scratch: `.work/ci127/`.
+
+## 2026-12-18: Drop unused code from Darwin objects
+
+Problem. Linux translation drops the sections nothing reaches (2026-12-17);
+Darwin kept everything. Bao combines a Darwin archive with `ld -r -all_load`,
+and Apple's linker refuses dead stripping there ("-r and -dead_strip cannot be
+used together", ld-1267), so every package carried all of Rust std: 2.3 MB of
+native code for the framework examples' one export, in a 4.8 MB program.
+The combined Rust staticlib also lacked `MH_SUBSECTIONS_VIA_SYMBOLS`, which
+dead stripping needs: 100 of the 393 objects in the `rust_runtime` example's
+staticlib (Rust 1.99.1, aarch64-apple-darwin) are compiler_builtins'
+outline-atomics assembly (`lse_cas16_acq.o` and so on) without the flag, and
+`ld -r` sets it on its output only when every input has it. Each of those
+objects has its two symbols (`__aarch64_cas16_acq`, `ltmp0`) at offset 0 of
+its only `__text`.
+
+Change.
+- `translate/unused.go` `dropUnusedAtoms`, run by `LowerTLSCollecting` right
+  after `__text` is merged, before anything is bound or registered. With
+  `MH_SUBSECTIONS_VIA_SYMBOLS`, code and data sections (types regular and
+  zerofill, without no-dead-strip or live-support attributes) split into atoms
+  at every symbol other than an alt entry, as ld64 does; `__eh_frame` splits
+  into CIEs and FDEs (after folding its in-section differences) and
+  `__compact_unwind` into 32-byte records. Roots: the exports, `keep` names,
+  `___register_frame` and the names Bao's TLS runtime objects import, atoms with
+  `N_NO_DEAD_STRIP` symbols, and every other `__TEXT`/`__DATA` section whole,
+  as is a section a `section$start`/`section$end` symbol names. A reference
+  from a live atom keeps the atom of the symbol it names and the atom at the
+  address it resolves to (symbol plus addend; amd64 `SIGNED_1/2/4` add their
+  trailing immediate). An FDE or compact record is live with the function its
+  first pointer names, and keeps its CIE, LSDA and personality; an unowned
+  entry is kept, and a table that cannot be parsed, that refers across its
+  entries, or that something outside refers to is kept whole. Live atoms move
+  down, keeping their offset modulo the section alignment; unwind entries are
+  packed and FDE CIE pointers recomputed. A reference that resolves outside its
+  symbol's atom (`ltmpN` plus an offset) is re-pointed: the arm64 `ADDEND`
+  relocation is rewritten, or the stored addend (arm64 `UNSIGNED`, amd64).
+  `SUBTRACTOR` pairs keep their addends. Symbols in dropped atoms are removed
+  and relocation indices renumbered; relocations in `__DWARF` and other
+  unloaded sections that name a removed symbol are dropped. Input it cannot
+  follow is kept whole, with the reason.
+- `toolchain/subsections.go` `FlagSubsections`; the Darwin combine runs it on
+  the input and each dependency archive and passes a copy (beside the output)
+  to `ld -r` when a member changed: it sets the flag on 64-bit objects whose
+  defined symbols all start their sections, where it changes nothing. It is
+  best effort: an input Bao cannot read or parse goes to `ld` unchanged.
+- `internal/cli/tls.go`: collects unless a dylib is attached; bao-manifest.json
+  gains `unused_atoms_dropped`, `unused_bytes_dropped`,
+  `unused_unwind_records_dropped` and `unused_collection_skipped`, and the
+  build prints a line for either.
+- `cmd/bao-verify/darwin.go`: the `darwin` suite requires each Cargo-built
+  example to drop something and records the counts.
+- docs/darwin.md, "Object and archive input".
+
+The first end-to-end run crashed at the first native call (SIGBUS at a garbage
+PC in `rust_runtime`): relocations were re-pointed against section sizes that
+compaction had already shrunk. Relocations and patches are now computed against
+the original layout before any section changes.
+
+Verification. Producer: Linux 7.0.0 aarch64, bao from this change and from
+main (95705e4) for the before column, Rust 1.99.1 with the aarch64- and
+x86_64-apple-darwin std, SDK 26.5 text stubs. `-ld` was
+`.work/darwingc/remote-ld`, which runs Apple's ld-1267 (Command Line Tools,
+macOS 26.5.2) on dengaku.local over ssh. Consumers: Go 1.26.11, `CGO_ENABLED=0`,
+purego v0.11.3, cross-built on Linux. Execution: dengaku.local (Apple silicon,
+macOS 26.5.2), darwin/arm64 natively and darwin/amd64 under Rosetta 2.
+`.work/darwingc/check.sh` repeats the `darwin` suite's example checks: build
+with `-symbol bao_example_run` (and `bao_example_check_finalized`), run at
+GOMAXPROCS 1 and 4, sign ad hoc with Hardened Runtime, `codesign --verify
+--strict`, run again; for `rust_runtime`, the no-unwind negative control
+(registration disabled) must abort with "failed to initiate panic". All 32 runs
+(8 examples, 2 architectures, before and after) passed, and all four negative
+controls aborted. Bytes of `native_0` .syso and program:
+
+| Arch | Example | Before | After | Dropped |
+| --- | --- | --- | --- | --- |
+| arm64 | rust_runtime | 2,345,768 / 4,857,090 | 658,160 / 3,432,866 | 5,169 atoms (586,442 bytes), 3,494 unwind records |
+| arm64 | core_foundation | 2,322,888 / 4,835,170 | 77,440 / 2,883,938 | 6,429 (823,485), 4,484 |
+| arm64 | accelerate | 2,323,808 / 4,834,642 | 586,160 / 3,383,810 | 5,277 (602,312), 3,571 |
+| amd64 | rust_runtime | 2,414,800 / 4,986,640 | 660,600 / 3,441,600 | 5,160 (609,334), 4,560 |
+| amd64 | core_foundation | 2,392,944 / 4,964,624 | 55,328 / 2,867,248 | 6,383 (882,569), 5,693 |
+| amd64 | accelerate | 2,393,840 / 4,964,176 | 588,624 / 3,379,600 | 5,275 (628,009), 4,647 |
+
+core_graphics, core_text, security, image_io and foundation are within 4 KiB
+(.syso) and 36 KiB (program) of core_foundation on each architecture. The
+after runs were repeated with bao built by Go 1.26.11 after the last code
+change to collection or flagging (best effort flagging, copies beside the
+output; only the manifest's key order changed later): all 48 runs and both
+negative controls passed again, with identical sizes. Without
+`FlagSubsections` the same build kept everything ("input lacks
+MH_SUBSECTIONS_VIA_SYMBOLS").
+
+Tests: `TestDropUnusedAtoms` (a dead function and constant dropped, an
+`ltmp1+32` reference re-pointed to `+16`, the dead FDE and compact record
+removed and the CIE pointer kept, an `N_NO_DEAD_STRIP` function kept, the
+result encodes and reads back), `TestDropUnusedAtomsKeepsWhatItCannotSplit`
+(no flag, a `section$start` section, a frame table referred to from outside),
+`TestFlagSubsectionsOnlyWhereItChangesNothing`. Disabling the re-pointing made
+`TestDropUnusedAtoms` fail. `go vet ./...` (also `GOARCH=386`) and `go test
+-count=1 ./...` passed with Go 1.26.11; `go vet ./...` and the touched
+packages' tests with Go 1.27.5.
+
+Not run: the other Darwin suites (`tls`, `bindings`, `cpp`, `static`,
+`signatures`, `bazel`, the dylib and symbol-edit checks) and the `darwin`
+suite itself, which need a macOS host with Go; native x86_64 hardware
+(macbook-pro-2.local did not resolve); Bazel.
+
+Limits. The atom is the unit, and an object that still lacks the flag (several
+symbols in a section of an object without it, or an object combined without
+Bao, such as the `darwin` suite's manually combined core_graphics object)
+keeps everything. Literal sections (`__cstring`, `__literal4/8/16`) are kept
+whole, where ld64 would split them by content. amd64 data-in-code entries keep
+their original offsets as provenance. Dylib input keeps everything.
+
+Scratch: `.work/darwingc/`.
