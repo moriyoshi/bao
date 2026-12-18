@@ -63,7 +63,15 @@ func probeTLSImage(out, pkg, sdk, container string, metadata bool, symbols []str
 			}
 		}
 	}
-	p, err := translate.LowerTLSKeeping(objects[0], keep)
+	var p translate.TLSProbe
+	var err error
+	if dylib == nil {
+		p, err = translate.LowerTLSCollecting(objects[0], keep, symbols)
+	} else {
+		// A delinked dylib resolved most references without relocations, and
+		// its glue is small: keep everything, as on Linux.
+		p, err = translate.LowerTLSKeeping(objects[0], keep)
+	}
 	if err != nil {
 		return err
 	}
@@ -131,7 +139,8 @@ func probeTLSImage(out, pkg, sdk, container string, metadata bool, symbols []str
 		Artifacts           map[string]string            `json:"artifact_sha256"`
 		Before              translate.Report             `json:"before"`
 		After               translate.Report             `json:"after"`
-	}{status, p.Namespace, p.Descriptors, p.TemplateSize, p.TemplateAlignment, p.AliasesRemoved, p.BoundarySymbols, p.TextSectionsMerged, p.LocalSymbolsRenamed, p.Imports, p.Fixups, p.Unwind, p.Constructors, p.AddendsNormalized, p.CompactFramesSynthesized, container, artifacts, before, after}
+		translate.UnusedAtoms
+	}{status, p.Namespace, p.Descriptors, p.TemplateSize, p.TemplateAlignment, p.AliasesRemoved, p.BoundarySymbols, p.TextSectionsMerged, p.LocalSymbolsRenamed, p.Imports, p.Fixups, p.Unwind, p.Constructors, p.AddendsNormalized, p.CompactFramesSynthesized, container, artifacts, before, after, p.Unused}
 	b, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
@@ -159,6 +168,11 @@ func probeTLSImage(out, pkg, sdk, container string, metadata bool, symbols []str
 		}
 	}
 	complete = true
+	if u := p.Unused; u.Skipped != "" {
+		fmt.Fprintf(stderr, "kept all native code and data: %s\n", u.Skipped)
+	} else if u.Atoms != 0 {
+		fmt.Fprintf(stderr, "dropped %d unused native atoms (%d bytes) and %d unwind records\n", u.Atoms, u.Bytes, u.UnwindRecords)
+	}
 	fmt.Fprintf(stderr, "translated Darwin %s image: %d TLS descriptors, %d template bytes, %d compact frames; link and execution require separate verification\n", p.Arch, p.Descriptors, p.TemplateSize, p.CompactFramesSynthesized)
 	return nil
 }

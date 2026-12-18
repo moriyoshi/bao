@@ -98,7 +98,12 @@ func checkFinalized() {
 			out, err := h.command("negative-run.log", negative, nil, exe)
 			check(err != nil && strings.Contains(string(out), "failed to initiate panic") && !strings.Contains(string(out), "PASS:"), "no-unwind negative control was not detected")
 		}
-		results[name] = map[string]any{"modes": modes, "tls_descriptors": manifest["tls_descriptors"], "tls_alignment": manifest["tls_template_alignment"], "compact_frames": manifest["compact_frames_synthesized"]}
+		// Bao drops what the exports do not reach (translate/unused.go); a
+		// staticlib's Rust std always leaves something to drop.
+		dropped, _ := manifest["unused_atoms_dropped"].(float64)
+		check(dropped > 0 && manifest["unused_collection_skipped"] == nil, "%s: no unused native code was dropped: %v", name, manifest["unused_collection_skipped"])
+		results[name] = map[string]any{"modes": modes, "tls_descriptors": manifest["tls_descriptors"], "tls_alignment": manifest["tls_template_alignment"], "compact_frames": manifest["compact_frames_synthesized"],
+			"unused_atoms_dropped": manifest["unused_atoms_dropped"], "unused_bytes_dropped": manifest["unused_bytes_dropped"], "unused_unwind_records_dropped": manifest["unused_unwind_records_dropped"]}
 		fmt.Println("PASS", name)
 	}
 	h.results["darwin_examples"] = results
