@@ -44,11 +44,20 @@ jobs:
             runner: ubuntu-26.04-arm
           - suite: linux-amd64
             runner: ubuntu-26.04
+          # The Linux suites again with stock Go 1.27.5 as the consumer.
+          - suite: linux-arm64-go1.27.5
+            runner: ubuntu-26.04-arm
+            go: 1.27.5
+          - suite: linux-amd64-go1.27.5
+            runner: ubuntu-26.04
+            go: 1.27.5
           - suite: windows-amd64
             runner: windows-2025
+            go: 1.26.11
             goarch: amd64
           - suite: windows-arm64
             runner: windows-11-vs2026-arm
+            go: 1.26.11
             goarch: arm64
     env:
       SUITE: ${{ matrix.suite }}
@@ -95,9 +104,9 @@ jobs:
           repository-cache: true
           cache-save: ${{ github.event_name != 'pull_request' }}
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        if: steps.result.outputs.hit != 'true' && startsWith(matrix.suite, 'windows-')
+        if: steps.result.outputs.hit != 'true' && matrix.go
         with:
-          go-version: 1.26.11
+          go-version: ${{ matrix.go }}
           architecture: ${{ matrix.goarch }}
           cache: false
       - name: Select the native VC toolset

@@ -146,9 +146,10 @@ builds need that linker and a C compiler (see below). Other toolchains need
 separate verification; `bao doctor` and `bao version` name the verified ones.
 Remaining gaps:
 
-- Go 1.27.5 was verified by running the `linux-arm64` CI job's suites locally
-  with it as the consumer; CI itself runs Go 1.26.11. linux/amd64 is covered
-  only by the static suite under QEMU, and Darwin and Windows not at all.
+- With Go 1.27.5, CI runs the Linux jobs' suites (see
+  [Tests and native helpers](#tests-and-native-helpers)): linux/amd64 has
+  only the C++ suites natively and the static suite under QEMU. Darwin and
+  Windows are not verified with it.
 
 - Native Windows CI is configured, and it is a release gate, but its results
   are pending.
@@ -1112,7 +1113,10 @@ integration suites run with `bazel run //:verify -- -suite NAME`:
 | `signatures`, `bazel` | Signed modules and verified Go and Bazel builds | [Tests](docs/signature-verification.md#tests) |
 
 CI also runs the `linux-cross` and `windows` suites (`ci/check.sh`), and the
-release workflow runs `release-smoke` on packaged CLIs. `bazel run //:verify --
+release workflow runs `release-smoke` on packaged CLIs. The
+`linux-arm64-go1.27.5` and `linux-amd64-go1.27.5` jobs run the Linux jobs'
+suites again with stock Go 1.27.5 as the consumer (`-go`), after `go vet` and
+`go test` of Bao's packages with it. `bazel run //:verify --
 -help` lists every suite.
 
 Native helper regeneration (`bazel run //:native`), translation probes and

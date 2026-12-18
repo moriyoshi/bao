@@ -9448,3 +9448,42 @@ run as its evidence. Go 1.27.4, used during finding 1, is not in the verified
 list.
 
 Scratch: `.work/go127/`.
+
+## 2026-12-18: Run the Linux CI jobs with Go 1.27.5 as the consumer
+
+Problem. Go 1.27.5 became a verified consumer on the Linux targets (previous
+entry) on the evidence of one local run; CI ran only Go 1.26.11, so nothing
+would notice a later change that broke Go 1.27 consumers.
+
+Change.
+- `.github/workflows/ci.yml`: jobs `linux-arm64-go1.27.5` (ubuntu-26.04-arm)
+  and `linux-amd64-go1.27.5` (ubuntu-26.04). The matrix's `go` installs that
+  stock Go with `actions/setup-go`; the Windows jobs now name their 1.26.11
+  the same way.
+- `ci/check.sh`: a `-goVERSION` job requires that release as the `go` on
+  PATH, runs `go vet ./...` and `go test -count=1 ./...` with it instead of
+  `bazel test //:tests`, then the same suites as its base job with
+  `-go` naming it. The flag follows Bazel's own `-go`, which it replaces;
+  Bazel's Go 1.26.11 still builds Bao and the harness. Evidence is under
+  `.work/ci-evidence/JOB/`.
+- `ci/cache.sh` accepts the two job names; the job name, and with it the Go
+  release, is part of the cached result's key (`TestCIResultContentAddress`).
+
+Verification. Host: Linux 7.0.0 aarch64, the Docker images of the previous
+entry. Bazel 8.4.2 is not installed here, so `ci/check.sh
+linux-arm64-go1.27.5` ran with `BAZEL` set to a stub that runs a
+`bao-verify` built with Go 1.26.11 as `bazel run //:verify` would: Bazel's
+arguments (Go 1.26.11 as `-go`) first, then the job's. With the Go 1.27.5
+toolchain module first on PATH the job exited 0 in 6 minutes: vet and every
+package's tests passed, and all 21 suites passed, each recording
+`go version go1.27.5 linux/arm64` (so the job's `-go` won over the stub's).
+With Go 1.26.11 on PATH the job refused to start ("linux-arm64-go1.27.5
+requires go1.27.5 as the go on PATH"). After the full run, the test that
+picks the consumer path changed from the length of the `-go` arguments to
+whether a consumer Go was found (same result, and safe with an empty array in
+older bash); only the refusal was rerun after it.
+
+Not run locally: `linux-amd64-go1.27.5` (no amd64 host), and the jobs under
+real Bazel and `actions/setup-go`.
+
+Scratch: `.work/ci127/`.
