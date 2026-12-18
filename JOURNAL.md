@@ -9602,3 +9602,75 @@ whole, where ld64 would split them by content. amd64 data-in-code entries keep
 their original offsets as provenance. Dylib input keeps everything.
 
 Scratch: `.work/darwingc/`.
+
+## 2026-12-18: Drop unused COMDAT sections from Windows objects
+
+Problem. Windows translation selected archive members by the exports, then
+kept every section of each selected member. Go's linker would drop an
+unreferenced section, but Bao roots every amd64 `.pdata` target and registers
+every arm64 `.pdata`, so all code with unwind data stayed. In Rust 1.99.1's
+`aarch64-pc-windows-gnullvm` std every function is a COMDAT (2,718 `.text$`
+sections, 708 KB), with GNU-style `.pdata$X` and `.xdata$X` COMDATs (selection
+ANY, keyed by name, not associative) for each `.text$X`. Its
+`x86_64-pc-windows-gnu` std has no COMDATs at all: one `.text` per codegen
+unit.
+
+Change.
+- `pecoff/unused.go` `dropUnusedCOMDATs`, run after member and COMDAT
+  selection, before imports are bound, TLS is laid out or SEH sections are
+  merged. As link.exe and LLD do with `/OPT:REF`, only COMDAT sections can go.
+  Roots: every other allocated section, the sections defining the exports,
+  `/include` targets and the defaults of weak aliases. A relocation from a live
+  section keeps the section of its symbol, through the selection's definitions
+  for an undefined name. An associative COMDAT is live with its parent; GNU
+  `.pdata$X`/`.xdata$X` with `.text$X` of the same object, as LLD's
+  `maybeAssociateSEHForMingw` does. A dropped section's symbols become
+  undefined `discard_` names and the section `.bao.drop`, as a losing
+  COMDAT's do; the auxiliary-record cleanup that `selectCOMDAT` did inline is
+  now `dropUndefinedAux`, shared by both. Imports only dropped code referred to
+  are no longer bound.
+- `Plan.UnusedSections`/`UnusedBytes`; bao-manifest.json
+  `unused_sections_dropped` and `unused_bytes_dropped`; a stderr line when
+  something was dropped. The Windows Rust std check records both.
+- `TestCOMDATUnwindSelection` now has its exports call the shared COMDAT, as
+  it otherwise would be collected. New `TestUnusedCOMDATsAreDropped` (a dead
+  COMDAT function with GNU `.pdata$`/`.xdata$`, its constant and its only
+  import dropped; the export's associative unwind kept; everything kept once
+  the export calls it). Disabling the GNU pairing made it fail.
+- docs/windows.md, "Implementation notes".
+
+Verification. Host: Linux 7.0.0 aarch64. bao built with Go 1.27.4 from this
+change (before the plan fields moved to the end of `Plan`, a layout-only edit)
+and, for the before column, from main (1bfc5ce) plus the previous entry's
+Darwin files, which do not touch Windows; harness and consumers Go 1.26.11; Rust 1.99.1 (`aarch64-pc-windows-gnullvm`); LLVM-MinGW 20261104
+`ucrt-ubuntu-22.04-aarch64` (the CI pin's release; tarball SHA-256
+595e95bdffabfc62559fe26e30bdfbccf277cbaed4902793555015ee47306b94) as the clang
+driver, static runtime root and DLL directory. Execution: windows/arm64
+under arm64 Wine 11.22 (`pythago-wine:11.22`, no CPU emulation) through
+`.work/wingc/wine-docker` as `-windows-runner`. `.work/wingc/suites.sh` runs
+the windows-arm64 CI job's clang legs: `-suite windows -windows-driver clang`
+and `-suite static`. Both passed before and after, including their negative
+controls. Bytes of all .syso and of the program:
+
+| Build | Before | After | Dropped sections (bytes) |
+| --- | --- | --- | --- |
+| Rust std, static profile (manifest bindings) | 3,329,809 / 4,610,048 | 2,077,111 / 3,216,896 | 6,713 (539,811) |
+| Rust std (purego) | 3,329,809 / 4,765,696 | 2,077,111 / 3,372,544 | same |
+| static C++ comdat | 1,022,949 / 3,077,120 | 860,505 / 2,885,120 | 1,050 (51,349) |
+| static C++ lifecycle | 1,023,735 / 3,096,064 | 861,738 / 2,903,552 | 1,047 (51,037) |
+| static C++ primitive exception | 1,007,298 / 3,063,808 | 843,655 / 2,868,224 | 1,060 (51,896) |
+
+In the `windows` suite (DLL C++ runtime) only the COMDAT fixture (3 sections,
+104 bytes), the weak symbol-edit fixture (1, 12) and the no_std Rust example
+(1, 8) had anything to drop; programs kept their sizes. `go vet ./...` (also
+`GOARCH=386`) and `go test -count=1 ./...` passed with Go 1.26.11.
+
+Not run: windows/amd64 (no amd64 Windows or Wine here; native CI covers it),
+the MSVC, clang-cl and MinGW GCC drivers, native Windows, Bazel.
+
+Limits. Sections that are not COMDATs are always kept, as link.exe keeps them,
+so code without function sections (MinGW GCC without `-ffunction-sections`,
+MSVC without `/Gy`, Rust's `x86_64-pc-windows-gnu` std) gains only member
+selection. Weak-alias defaults are kept even when the alias is unused.
+
+Scratch: `.work/wingc/`.

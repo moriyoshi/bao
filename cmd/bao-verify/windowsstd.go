@@ -117,7 +117,8 @@ func (h *harness) windowsStd(arch string) {
 			check(err != nil && strings.Contains(string(out), "Windows Rust std") && !strings.Contains(string(out), "PASS:"), "Rust std %s negative was not detected: %v %s", kind, err, out)
 		}
 		check(digest(archive) == archiveHash, "Rust std verification modified native input")
-		results[mode] = map[string]any{"status": "PASS", "archive_sha256": archiveHash, "executable_sha256": digest(exe), "libraries": libs, "notices": len(notices), "negatives": []string{"caller TLS cleanup", "constructors", "unwind lookup before panic"}}
+		manifest := readJSON(filepath.Join(app, "native/bao-manifest.json"))
+		results[mode] = map[string]any{"status": "PASS", "unused_sections_dropped": manifest["unused_sections_dropped"], "unused_bytes_dropped": manifest["unused_bytes_dropped"], "archive_sha256": archiveHash, "executable_sha256": digest(exe), "libraries": libs, "notices": len(notices), "negatives": []string{"caller TLS cleanup", "constructors", "unwind lookup before panic"}}
 	}
 	h.results["windows_rust_std"] = map[string]any{"modes": results, "native_control": nativeControl, "threads": 8, "tls_destructors": 9, "unwind_drops": 2, "features": []string{"allocation", "mutex/barrier", "HashMap/OS randomness", "args/current directory", "temporary-file I/O", "native TLS", "FLS get/set/free callbacks", "catch_unwind"}, "boundaries": "GNU Rust targets, one image, explicit locked-thread cleanup and Shutdown; no Rust unwind through Go"}
 }
