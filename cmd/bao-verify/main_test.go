@@ -165,3 +165,11 @@ func TestResolveRunfileToolPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestGoLinksRuntimeCgo(t *testing.T) {
+	for release, want := range map[string]bool{"go1.26.11": false, "go1.27.5": true, "go1.28": true, "": false, "devel": false} {
+		if got := (&harness{goRelease: release}).goLinksRuntimeCgo(); got != want {
+			t.Errorf("%q: %v, want %v", release, got, want)
+		}
+	}
+}

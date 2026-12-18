@@ -61,14 +61,35 @@ func (h *harness) bindingsLinux() {
 		out := string(h.run("bindings-run-"+procs+".log", h.root, nil, args...))
 		check(strings.Contains(out, "PASS: typed scalars"), "typed scalar/scheduler checks failed")
 	}
-	// With cgo enabled and no other cgo dependency, runtime/cgo is not linked:
-	// default flags link internally and the bundled bootstrap installs its hooks
-	// from runtime._cgo_init. No C compiler is available to this build.
 	cgoExe := filepath.Join(h.dst, "bindings-cgo-executable")
 	cgoEnv := h.consumerEnv(map[string]string{"GOOS": "linux", "GOARCH": arch, "CGO_ENABLED": "1"})
-	h.run("bindings-cgo-consumer-build.log", app, cgoEnv, h.goTool, "build", "-o", cgoExe, ".")
-	info = string(h.run("bindings-cgo-buildinfo.log", app, nil, h.goTool, "version", "-m", cgoExe))
-	check(strings.Contains(info, "CGO_ENABLED=1") && !strings.Contains(info, "-ldflags"), "cgo-enabled typed consumer must build with default flags")
+	if !h.goLinksRuntimeCgo() {
+		// With cgo enabled and no other cgo dependency, runtime/cgo is not
+		// linked: default flags link internally and the bundled bootstrap
+		// installs its hooks from runtime._cgo_init. No C compiler is
+		// available to this build.
+		h.run("bindings-cgo-consumer-build.log", app, cgoEnv, h.goTool, "build", "-o", cgoExe, ".")
+		info = string(h.run("bindings-cgo-buildinfo.log", app, nil, h.goTool, "version", "-m", cgoExe))
+		check(strings.Contains(info, "CGO_ENABLED=1") && !strings.Contains(info, "-ldflags"), "cgo-enabled typed consumer must build with default flags")
+	} else {
+		// Go 1.27 links runtime/cgo into every cgo-enabled build, so the
+		// build needs a C compiler and the internal linker (README). Without
+		// a compiler it must fail; with the target's compiler, in the image,
+		// it links internally and runtime/cgo's x_cgo_init replaces the
+		// bundled bootstrap's.
+		out, err := h.command("bindings-cgo-no-compiler-negative.log", app, cgoEnv, h.goTool, "build", "-o", cgoExe, ".")
+		check(err != nil && strings.Contains(string(out), "runtime/cgo") && strings.Contains(string(out), "no-native-compilers"), "Go 1.27 cgo-enabled build without a C compiler did not fail in runtime/cgo")
+		goRoot, err := filepath.EvalSymlinks(h.goRoot)
+		require(err)
+		build := []string{"docker", "run", "--rm", "--pull=never", "--network", "none", "-v", goRoot + ":/goroot:ro", "-v", h.dst + ":/work", "-w", "/work/bindings-consumer",
+			"-e", "GOROOT=/goroot", "-e", "GOTOOLCHAIN=local", "-e", "GOENV=off", "-e", "GOWORK=off", "-e", "GOPROXY=off", "-e", "GOFLAGS=-mod=mod", "-e", "HOME=/tmp", "-e", "GOCACHE=/tmp/go-build", "-e", "GOPATH=/tmp/go",
+			"-e", "CGO_ENABLED=1", "-e", "GOOS=linux", "-e", "GOARCH=" + arch, "-e", "CC=" + compiler,
+			"--entrypoint", "/goroot/bin/go", h.image, "build", "-ldflags=-linkmode=internal", "-o", "/work/bindings-cgo-executable", "."}
+		h.run("bindings-cgo-consumer-build.log", h.root, nil, build...)
+		info = string(h.run("bindings-cgo-buildinfo.log", app, nil, h.goTool, "version", "-m", cgoExe))
+		check(strings.Contains(info, "CGO_ENABLED=1") && strings.Contains(info, "-linkmode=internal"), "Go 1.27 cgo-enabled typed consumer must link internally")
+		h.results["bindings_cgo_consumer"] = "Go 1.27: CGO_ENABLED=1 with " + compiler + " and -ldflags=-linkmode=internal, built in " + h.image + "; without a C compiler the build fails in runtime/cgo"
+	}
 	for _, procs := range []string{"1", "4"} {
 		args := []string{"docker", "run", "--rm", "--pull=never", "--network", "none", "--read-only", "-e", "GOMAXPROCS=" + procs, "-v", h.dst + ":/work:ro"}
 		if qemu == "" {

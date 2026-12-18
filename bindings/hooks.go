@@ -163,13 +163,21 @@ var hookArches = map[string]hookArch{
 	},
 	// rt0_go on ppc64x calls save_g before _cgo_init, while iscgo is still
 	// false. Save g0 to TLS once iscgo is set, matching a statically set iscgo
-	// until the runtime's next save_g. save_g clobbers only R31; LR is kept in
-	// R11. C callees expect R12 to hold their entry.
+	// until the runtime's next save_g: call the setg_gcc that rt0_go passes as
+	// the second argument, which sets g from R3, calls save_g and restores g,
+	// R31 and LR. Go 1.27's linker refuses a direct reference to
+	// runtime·save_g from outside the runtime. setg_gcc clobbers R4-R6, and
+	// rt0_go lets _cgo_init clobber R0 and R3-R12, so LR, g, setg and the TLS
+	// base wait in R8-R11. C callees expect R12 to hold their entry.
 	"ppc64le": {
 		addr: "MOVD\t$%s(SB), R11", load: "MOVD\t%s(SB), R11", store: "MOVD\tR11, %s(SB)",
 		test:    "\tMOVBZ\truntime·iscgo(SB), R11\n\tCMP\tR11, $0\n\tBEQ\tinstall\n",
 		forward: "\tMOVD\t$x_cgo_init(SB), R12\n\tMOVD\tR12, CTR\n\tJMP\t(CTR)\n",
-		tail:    "\tMOVD\t$1, R11\n\tMOVB\tR11, runtime·iscgo(SB)\n\tMOVD\tLR, R11\n\tBL\truntime·save_g(SB)\n\tMOVD\tR11, LR\n\tMOVD\t$x_cgo_init_trampoline(SB), R12\n\tMOVD\tR12, CTR\n\tJMP\t(CTR)\n",
+		tail: "\tMOVD\t$1, R11\n\tMOVB\tR11, runtime·iscgo(SB)\n" +
+			"\tMOVD\tLR, R11\n\tMOVD\tR3, R10\n\tMOVD\tR4, R9\n\tMOVD\tR5, R8\n" +
+			"\tMOVD\tR4, R12\n\tMOVD\tR12, CTR\n\tBL\t(CTR)\n" +
+			"\tMOVD\tR10, R3\n\tMOVD\tR9, R4\n\tMOVD\tR8, R5\n\tMOVD\tR11, LR\n" +
+			"\tMOVD\t$x_cgo_init_trampoline(SB), R12\n\tMOVD\tR12, CTR\n\tJMP\t(CTR)\n",
 	},
 }
 

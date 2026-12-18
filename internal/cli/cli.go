@@ -219,7 +219,10 @@ func showVersion(args []string, stdout io.Writer) error {
 		Commit  string `json:"commit,omitempty"`
 		Go      string `json:"built_with"`
 		Linker  string `json:"verified_go_linker"`
-	}{baoVersion(), revision, runtime.Version(), "go1.26.11"}
+		// Linkers lists every verified consumer Go release and its targets;
+		// Linker stays the one verified on every target.
+		Linkers []toolchain.VerifiedGo `json:"verified_go_linkers"`
+	}{baoVersion(), revision, runtime.Version(), "go1.26.11", toolchain.VerifiedGoReleases()}
 	if *asJSON {
 		return writeJSON(stdout, info)
 	}
@@ -227,7 +230,15 @@ func showVersion(args []string, stdout io.Writer) error {
 	if revision != "" {
 		fmt.Fprintf(stdout, " (%s)", revision)
 	}
-	fmt.Fprintf(stdout, "\nbuilt with %s; verified consumer linker: %s\n", info.Go, info.Linker)
+	linkers := make([]string, len(info.Linkers))
+	for i, v := range info.Linkers {
+		targets := strings.Join(v.Targets, ", ")
+		if len(v.Targets) == len(toolchain.Targets()) {
+			targets = "all targets"
+		}
+		linkers[i] = fmt.Sprintf("%s (%s)", v.Version, targets)
+	}
+	fmt.Fprintf(stdout, "\nbuilt with %s; verified consumer linkers: %s\n", info.Go, strings.Join(linkers, "; "))
 	return nil
 }
 
