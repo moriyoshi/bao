@@ -237,6 +237,17 @@ too large, translation fails with the input and output counts; merge sections
 with an `ld -r` script before Bao. With `-v`, the `limits` line for such an input
 says it is over the limit and a second line checks the package's largest object.
 
+Translation discards `.note.gnu.property`, which GCC writes for x86 CET
+(`-fcf-protection`, the default of Ubuntu's GCC), AArch64 BTI and PAC
+(`-mbranch-protection`) and x86 ISA levels. A linker enables such a feature only
+when every input declares it, and Go's own objects declare none, so a Go
+program never enables them; Go's internal linker ignores notes anyway. Code built
+for them still runs: `ENDBR64` and `BTI` are no-ops when the feature is off, and
+PAC signs and checks return addresses whenever the CPU supports it, as it does
+in any program. The program gets no shadow stack, indirect branch tracking or
+BTI guarded pages, and no ISA-level check at load time. bao-manifest.json records
+`property_notes_dropped`. Other allocated notes still fail translation.
+
 Conditional and test-bit branches (`R_AARCH64_CONDBR19`,
 `R_AARCH64_TSTBR14`), which Go's linker does not apply, are resolved during
 translation when the target is in the same section; other targets fail
