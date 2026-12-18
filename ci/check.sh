@@ -1,13 +1,37 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-suite=${1:?usage: check.sh unit|darwin-arm64|darwin-amd64|linux-arm64|linux-amd64|windows-amd64|windows-arm64}
+job=${1:?usage: check.sh unit|darwin-arm64|darwin-amd64|linux-arm64|linux-amd64|linux-arm64-go1.27.5|linux-amd64-go1.27.5|windows-amd64|windows-arm64}
+suite=$job
+# A Linux job with a -goVERSION suffix runs the same suites with that stock Go,
+# the go on PATH, as the consumer. Bazel's Go still builds Bao and the harness.
+go_tool=
+consumer_go=()
+case "$job" in
+  linux-arm64-go1.27.5|linux-amd64-go1.27.5)
+    suite=${job%-go*}
+    release=${job##*-}
+    go_tool=$(command -v go)
+    [[ $(GOTOOLCHAIN=local "$go_tool" version) == "go version $release "* ]] || {
+      echo "$job requires $release as the go on PATH" >&2; exit 1;
+    }
+    consumer_go=(-go "$go_tool")
+    ;;
+esac
 bazel_bin=${BAZEL:-bazel}
 bazel_cmd() {
   if [[ -n ${BAO_BAZEL_ROOT:-} ]]; then "$bazel_bin" "--output_user_root=$BAO_BAZEL_ROOT" "$@"; else "$bazel_bin" "$@"; fi
 }
+# The flag after Bazel's own -go replaces it.
+verify() { bazel_cmd run --lockfile_mode=error //:verify -- ${consumer_go[@]+"${consumer_go[@]}"} "$@"; }
 mkdir -p .work/ci-evidence
-if [[ $suite != windows-* ]]; then bazel_cmd test --lockfile_mode=error --nocache_test_results //:tests; fi
+if [[ -n $go_tool ]]; then
+  # Bao's packages, which consumers such as nyancc import, under the consumer Go.
+  CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off GOENV=off GOPROXY=off GOSUMDB=off GOCACHE="$PWD/.work/go-build-$job" "$go_tool" vet ./...
+  CGO_ENABLED=0 GOTOOLCHAIN=local GOWORK=off GOENV=off GOPROXY=off GOSUMDB=off GOCACHE="$PWD/.work/go-build-$job" BAO_VERIFY_TEST_GO="$go_tool" "$go_tool" test -count=1 ./...
+elif [[ $suite != windows-* ]]; then
+  bazel_cmd test --lockfile_mode=error --nocache_test_results //:tests
+fi
 case "$suite" in
   windows-amd64|windows-arm64)
     arch=${suite#windows-}
@@ -90,31 +114,31 @@ case "$suite" in
     ;;
   linux-arm64|linux-amd64)
     arch=${suite#linux-}
-    mkdir -p ".work/ci-evidence/$suite"
+    mkdir -p ".work/ci-evidence/$job"
     docker build --platform "linux/$arch" -f testdata/toolchains/linux-cpp.Dockerfile -t bao-ci-cpp .
     docker build --platform "linux/$arch" -f testdata/toolchains/linux-cpp-clang.Dockerfile -t bao-ci-cpp-clang .
-    bazel_cmd run --lockfile_mode=error //:verify -- -suite cpp -target "linux/$arch" -image bao-ci-cpp -cxx g++ -evidence ".work/ci-evidence/$suite/cpp-gcc"
-    bazel_cmd run --lockfile_mode=error //:verify -- -suite cpp -target "linux/$arch" -image bao-ci-cpp-clang -cxx clang++ -evidence ".work/ci-evidence/$suite/cpp-clang"
+    verify -suite cpp -target "linux/$arch" -image bao-ci-cpp -cxx g++ -evidence ".work/ci-evidence/$job/cpp-gcc"
+    verify -suite cpp -target "linux/$arch" -image bao-ci-cpp-clang -cxx clang++ -evidence ".work/ci-evidence/$job/cpp-clang"
     # The Rust std / cross-ISA suites keep their independently verified profiles.
     if [[ $arch == amd64 ]]; then exit 0; fi
     docker pull rust@sha256:f2c004e3d2d8b547e8cf7ffbc29205385f4e71d23e53e4e383065db5e9f822cd
-    bazel_cmd run --lockfile_mode=error //:verify -- -suite linux -evidence ".work/ci-evidence/$suite/runtime-arm64"
-    bazel_cmd run --lockfile_mode=error //:verify -- -suite bindings -target linux/arm64 -evidence ".work/ci-evidence/$suite/bindings-arm64"
+    verify -suite linux -evidence ".work/ci-evidence/$job/runtime-arm64"
+    verify -suite bindings -target linux/arm64 -evidence ".work/ci-evidence/$job/bindings-arm64"
     docker build --platform linux/arm64 -f testdata/toolchains/linux-cross.Dockerfile -t bao-ci-cross .
     for arch in loong64 ppc64le 386; do
-      bazel_cmd run --lockfile_mode=error //:verify -- -suite linux-cross -target "linux/$arch" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/runtime-$arch"
-      bazel_cmd run --lockfile_mode=error //:verify -- -suite bindings -target "linux/$arch" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/bindings-$arch"
+      verify -suite linux-cross -target "linux/$arch" -image bao-ci-cross -evidence ".work/ci-evidence/$job/runtime-$arch"
+      verify -suite bindings -target "linux/$arch" -image bao-ci-cross -evidence ".work/ci-evidence/$job/bindings-$arch"
       # Both Rust runtime/binding gates above must pass in this same image
       # before accepting either compiler's C++ result for this architecture.
       for cxx in g++ clang++; do
-        bazel_cmd run --lockfile_mode=error //:verify -- -suite cpp -target "linux/$arch" -cxx "$cxx" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/cpp-$arch-$cxx"
+        verify -suite cpp -target "linux/$arch" -cxx "$cxx" -image bao-ci-cross -evidence ".work/ci-evidence/$job/cpp-$arch-$cxx"
       done
     done
     # The extended ARM-host image runs ARM64 natively and the other four
     # targets with explicit QEMU. Each static suite gates C++ on fresh Rust
     # runtime checks, then audits both binding modes for shared-runtime fallback.
     for static_arch in arm64 amd64 loong64 ppc64le 386; do
-      bazel_cmd run --lockfile_mode=error //:verify -- -suite static -target "linux/$static_arch" -image bao-ci-cross -evidence ".work/ci-evidence/$suite/static-$static_arch"
+      verify -suite static -target "linux/$static_arch" -image bao-ci-cross -evidence ".work/ci-evidence/$job/static-$static_arch"
     done
     ;;
   *) echo "Unknown suite: $suite" >&2; exit 2 ;;

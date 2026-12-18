@@ -10,8 +10,9 @@ type VerifiedGo struct {
 }
 
 // VerifiedGoReleases lists the verified consumer Go releases. go1.26.11 is
-// verified on every target. go1.27.5 is verified on the Linux targets that
-// the linux-arm64 CI job's suites cover, run with it as the consumer.
+// verified on every target. go1.27.5 is verified on the Linux targets, which
+// the linux-arm64-go1.27.5 and linux-amd64-go1.27.5 CI jobs run with it as
+// the consumer.
 func VerifiedGoReleases() []VerifiedGo {
 	var all, linux []string
 	for _, t := range Targets() {

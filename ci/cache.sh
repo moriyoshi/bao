@@ -2,7 +2,7 @@
 set -euo pipefail
 command_name=${1:?usage: cache.sh fingerprint|record|validate SUITE [KEY]}
 suite=${2:?missing suite}
-case "$suite" in unit|darwin-arm64|darwin-amd64|linux-arm64|linux-amd64|windows-amd64|windows-arm64) ;; *) echo 'Unknown CI suite' >&2; exit 2 ;; esac
+case "$suite" in unit|darwin-arm64|darwin-amd64|linux-arm64|linux-amd64|linux-arm64-go1.27.5|linux-amd64-go1.27.5|windows-amd64|windows-arm64) ;; *) echo 'Unknown CI suite' >&2; exit 2 ;; esac
 repo=${BAO_CI_ROOT:-$(git rev-parse --show-toplevel)}
 # A committed tree can address a result only while tracked inputs still match it.
 git -C "$repo" diff --quiet HEAD -- || { echo 'Tracked CI inputs differ from HEAD' >&2; exit 1; }

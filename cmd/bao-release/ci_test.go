@@ -68,6 +68,9 @@ func TestCIResultContentAddress(t *testing.T) {
 	if key("linux-amd64") == key("linux-arm64") {
 		t.Fatal("Linux architecture missing from result identity")
 	}
+	if key("linux-arm64-go1.27.5") == key("linux-arm64") {
+		t.Fatal("consumer Go missing from result identity")
+	}
 	env = append(env, "ImageVersion=fixture-2")
 	if key("unit") == original {
 		t.Fatal("runner image missing from key")
