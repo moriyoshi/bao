@@ -216,6 +216,9 @@ func TestCOMDATUnwindSelection(t *testing.T) {
 		binary.LittleEndian.PutUint32(data[4:], 16)
 		o.sections = append(o.sections, section{name: ".pdata", size: 12, data: data, flags: pe.IMAGE_SCN_CNT_INITIALIZED_DATA | pe.IMAGE_SCN_MEM_READ | pe.IMAGE_SCN_LNK_COMDAT, relocs: []pe.Reloc{{Type: 3, SymbolTableIndex: 1}, {Type: 3, SymbolTableIndex: 1, VirtualAddress: 4}, {Type: 3, SymbolTableIndex: 4, VirtualAddress: 8}}})
 		comdatMetadata(o, 3, 5, 1)
+		// The exports call the shared function, so /OPT:REF-style
+		// collection keeps the winning contribution.
+		o.sections[0].relocs = []pe.Reloc{{VirtualAddress: 4, Type: 4, SymbolTableIndex: 1}}
 	}
 	input, _ := archiveFixture([]ar.Member{{Name: "a.obj", Data: encoded(t, a)}, {Name: "b.obj", Data: encoded(t, b)}})
 	p, err := Translate(input, Options{Symbols: []string{"a", "b"}, StripDebug: true})
