@@ -40,6 +40,8 @@ type TLSProbe struct {
 	AddendsNormalized               int
 	CompactFramesSynthesized        int
 	RegisterFrame                   string
+	// Unused is what LowerTLSCollecting dropped.
+	Unused UnusedAtoms
 	// Dylib is a dylib the generated package loads at initialization.
 	Dylib *DylibImage
 }
@@ -55,6 +57,17 @@ func LowerTLS(o Object) (TLSProbe, error) {
 }
 
 func LowerTLSKeeping(o Object, keepSymbols []string) (TLSProbe, error) {
+	return lowerTLS(o, keepSymbols, nil)
+}
+
+// LowerTLSCollecting is LowerTLSKeeping that also drops the code and data
+// that neither roots, keepSymbols nor Bao's runtime reach (see
+// dropUnusedAtoms) before anything is bound or registered.
+func LowerTLSCollecting(o Object, keepSymbols, roots []string) (TLSProbe, error) {
+	return lowerTLS(o, keepSymbols, append([]string{}, roots...))
+}
+
+func lowerTLS(o Object, keepSymbols, roots []string) (TLSProbe, error) {
 	var result TLSProbe
 	lowered, n, err := LowerTLVP(o)
 	if err != nil {
@@ -176,6 +189,27 @@ func LowerTLSKeeping(o Object, keepSymbols []string) (TLSProbe, error) {
 	result.TextSectionsMerged, err = m.mergeExecutableText()
 	if err != nil {
 		return result, err
+	}
+	if roots != nil {
+		names := map[string]bool{"___register_frame": true}
+		for _, name := range append(roots, keepSymbols...) {
+			names["_"+name] = true
+		}
+		// What Bao's runtime calls, should the input define it.
+		for _, data := range [][]byte{tlsRuntime, tlsThunk, tlsRuntimeAMD64, tlsThunkAMD64} {
+			h, err := readImage(Object{Name: "runtime", Data: data})
+			if err != nil {
+				return result, err
+			}
+			for _, s := range h.symbols {
+				if s.Type&0xe0 == 0 && s.Sect == 0 && !strings.HasPrefix(s.Name, "_bao_") {
+					names[s.Name] = true
+				}
+			}
+		}
+		if result.Unused, err = m.dropUnusedAtoms(names); err != nil {
+			return result, err
+		}
 	}
 	templateAddr := (m.end() + 7) &^ 7
 	m.sections = append(m.sections, imageSection{name: "__bao_template", seg: "__TEXT", addr: templateAddr, size: uint64(len(template)), align: 3, data: template})
