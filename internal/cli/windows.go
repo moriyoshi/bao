@@ -111,7 +111,10 @@ func generateWindows(o nativeFlags, target toolchain.Target, input, output strin
 			return err
 		}
 	}
-	manifest := map[string]any{"target": target.Name, "profile": "Windows COFF; C ABI exports, CRT/TLS and native unwinding", "namespace": p.Namespace, "artifacts": artifacts, "imports": p.Imports, "data_imports": p.DataImports, "constructors": p.Constructors, "unwind_tables": p.Unwind, "tls": p.TLS, "crt_lifecycle": p.Runtime, "boundaries": "explicit quiescent Shutdown; exceptions remain in native code; declared system/runtime DLLs must be installed; GNU Rust std uses bundled matching unwind/CRT wrapper archives; managed FLS keys stay inside this image"}
+	if p.UnusedSections != 0 {
+		fmt.Fprintf(stderr, "dropped %d unused native COMDAT sections (%d bytes)\n", p.UnusedSections, p.UnusedBytes)
+	}
+	manifest := map[string]any{"unused_sections_dropped": p.UnusedSections, "unused_bytes_dropped": p.UnusedBytes, "target": target.Name, "profile": "Windows COFF; C ABI exports, CRT/TLS and native unwinding", "namespace": p.Namespace, "artifacts": artifacts, "imports": p.Imports, "data_imports": p.DataImports, "constructors": p.Constructors, "unwind_tables": p.Unwind, "tls": p.TLS, "crt_lifecycle": p.Runtime, "boundaries": "explicit quiescent Shutdown; exceptions remain in native code; declared system/runtime DLLs must be installed; GNU Rust std uses bundled matching unwind/CRT wrapper archives; managed FLS keys stay inside this image"}
 	if len(importLibraryRecords) != 0 {
 		manifest["windows_import_libraries"] = importLibraryRecords
 	}

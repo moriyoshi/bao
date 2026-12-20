@@ -73,6 +73,10 @@ type Plan struct {
 	Notices                       map[string]string
 	// DLL is a DLL image the generated package loads at initialization.
 	DLL *DLLImage
+	// UnusedSections and UnusedBytes count the COMDAT sections nothing
+	// reached; see dropUnusedCOMDATs.
+	UnusedSections int
+	UnusedBytes    uint64
 }
 
 //go:embed native/amd64/runtime.bin
@@ -500,6 +504,20 @@ func translateMembers(members []ar.Member, sum [32]byte, opts Options, dll *DLLI
 		break
 	}
 	p.Runtime = selected[helperIndex]
+	// Go's linker drops an unreferenced section, but the unwind tables Bao
+	// registers refer to every function. Drop what the exports do not reach
+	// before imports are bound or tables built.
+	if p.UnusedSections, p.UnusedBytes, err = dropUnusedCOMDATs(objects, selected, defs, opts.Symbols, p.Namespace); err != nil {
+		return nil, err
+	}
+	if p.UnusedSections != 0 {
+		referenced := referencedNames(objects, selected)
+		for name := range needed {
+			if !referenced[name] {
+				delete(needed, name)
+			}
+		}
+	}
 	if p.Runtime {
 		p.Notices = map[string]string{
 			"LICENSE-BAO-WINDOWS.txt": runtimeLicense,

@@ -197,6 +197,20 @@ function tables with `RtlAddFunctionTable`. DWARF inference precedes debug
 stripping; MSVC/clang-cl CodeView inputs require explicit signature manifests.
 Runtime unwind data is retained when debug information is stripped.
 
+After selecting members and COMDATs, Bao drops the COMDAT sections that the
+exports do not reach, as link.exe and LLD do with `/OPT:REF`: the unwind tables
+Bao registers refer to every function, so Go's linker would keep them all. Only
+COMDATs can go; every other section is kept, as are `/include` targets and
+weak-alias defaults. A relocation from a kept section keeps its target. An
+associative COMDAT, such as the per-function `.pdata` and `.xdata` that MSVC
+and clang-cl emit, is kept with its parent, and so are GNU's `.pdata$X` and
+`.xdata$X` with `.text$X` of the same object, as LLD pairs them for MinGW.
+Imports that only dropped code used are not bound. Code built with function
+sections benefits: `-ffunction-sections`, `/Gy`, and Rust's
+`aarch64-pc-windows-gnullvm` std. Rust 1.99.1's `x86_64-pc-windows-gnu` std has
+one `.text` per codegen unit and no COMDATs, so only member selection applies.
+bao-manifest.json records `unused_sections_dropped` and `unused_bytes_dropped`.
+
 Compiler TLS uses image-private FLS storage and native thread cleanup. Dynamic
 CRT/C++ exceptions, COMDAT selection with associated unwind data, function-local
 statics, weak aliases and explicit `Shutdown()`

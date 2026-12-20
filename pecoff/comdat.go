@@ -295,57 +295,65 @@ func selectCOMDAT(objects []*object, selected map[int]bool, defs map[string]int,
 		objects[r.object].sections[r.section] = section{name: ".bao.drop", flags: pe.IMAGE_SCN_MEM_DISCARDABLE}
 	}
 	// Section-definition auxiliary bytes are no longer valid on a redirected
-	// undefined external. Remove them and preserve weak-alias index references.
+	// undefined external.
 	if len(losers) > 0 {
-		for oi, o := range objects {
-			if !selected[oi] {
-				continue
-			}
-			remap := map[uint32]uint32{}
-			var symbols []pe.COFFSymbol
-			var names []string
-			for i := 0; i < len(o.symbols); {
-				s := o.symbols[i]
-				n := 1 + int(s.NumberOfAuxSymbols)
-				remap[uint32(i)] = uint32(len(symbols))
-				keep := n
-				if s.SectionNumber == 0 && s.StorageClass == 2 {
-					s.NumberOfAuxSymbols = 0
-					keep = 1
-				}
-				symbols = append(symbols, s)
-				names = append(names, o.names[i])
-				symbols = append(symbols, o.symbols[i+1:i+keep]...)
-				names = append(names, o.names[i+1:i+keep]...)
-				i += n
-			}
-			for si := range o.sections {
-				for ri := range o.sections[si].relocs {
-					r := &o.sections[si].relocs[ri]
-					idx, ok := remap[r.SymbolTableIndex]
-					if !ok {
-						return fmt.Errorf("COMDAT relocation references a non-primary symbol")
-					}
-					r.SymbolTableIndex = idx
-				}
-			}
-			for i := 0; i < len(symbols); {
-				s := symbols[i]
-				if s.StorageClass == 105 && s.NumberOfAuxSymbols == 1 {
-					var b bytes.Buffer
-					binary.Write(&b, binary.LittleEndian, symbols[i+1])
-					raw := b.Bytes()
-					idx, ok := remap[binary.LittleEndian.Uint32(raw)]
-					if !ok {
-						return fmt.Errorf("COMDAT weak alias references a non-primary symbol")
-					}
-					binary.LittleEndian.PutUint32(raw, idx)
-					binary.Read(bytes.NewReader(raw), binary.LittleEndian, &symbols[i+1])
-				}
-				i += 1 + int(s.NumberOfAuxSymbols)
-			}
-			o.symbols, o.names = symbols, names
+		return dropUndefinedAux(objects, selected)
+	}
+	return nil
+}
+
+// dropUndefinedAux removes the auxiliary records of external symbols that a
+// discarded section's definitions became, renumbering relocations and keeping
+// weak-alias index references.
+func dropUndefinedAux(objects []*object, selected map[int]bool) error {
+	for oi, o := range objects {
+		if !selected[oi] {
+			continue
 		}
+		remap := map[uint32]uint32{}
+		var symbols []pe.COFFSymbol
+		var names []string
+		for i := 0; i < len(o.symbols); {
+			s := o.symbols[i]
+			n := 1 + int(s.NumberOfAuxSymbols)
+			remap[uint32(i)] = uint32(len(symbols))
+			keep := n
+			if s.SectionNumber == 0 && s.StorageClass == 2 {
+				s.NumberOfAuxSymbols = 0
+				keep = 1
+			}
+			symbols = append(symbols, s)
+			names = append(names, o.names[i])
+			symbols = append(symbols, o.symbols[i+1:i+keep]...)
+			names = append(names, o.names[i+1:i+keep]...)
+			i += n
+		}
+		for si := range o.sections {
+			for ri := range o.sections[si].relocs {
+				r := &o.sections[si].relocs[ri]
+				idx, ok := remap[r.SymbolTableIndex]
+				if !ok {
+					return fmt.Errorf("relocation references a non-primary COFF symbol")
+				}
+				r.SymbolTableIndex = idx
+			}
+		}
+		for i := 0; i < len(symbols); {
+			s := symbols[i]
+			if s.StorageClass == 105 && s.NumberOfAuxSymbols == 1 {
+				var b bytes.Buffer
+				binary.Write(&b, binary.LittleEndian, symbols[i+1])
+				raw := b.Bytes()
+				idx, ok := remap[binary.LittleEndian.Uint32(raw)]
+				if !ok {
+					return fmt.Errorf("weak alias references a non-primary COFF symbol")
+				}
+				binary.LittleEndian.PutUint32(raw, idx)
+				binary.Read(bytes.NewReader(raw), binary.LittleEndian, &symbols[i+1])
+			}
+			i += 1 + int(s.NumberOfAuxSymbols)
+		}
+		o.symbols, o.names = symbols, names
 	}
 	return nil
 }
